@@ -1,0 +1,48 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $stage = "dist/package"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/rustytouchpad.exe" $stage
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md $stage
+          $zip = "rustytouchpad-$version-${{ matrix.arch }}.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $zip).Length
+          "$hash  $size  $zip" | Set-Content "checksums-${{ matrix.arch }}.txt" -Encoding ascii
+          Get-Content "checksums-${{ matrix.arch }}.txt"
+      - name: Attach to the tag's release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            rustytouchpad-*.zip
+            checksums-${{ matrix.arch }}.txt
