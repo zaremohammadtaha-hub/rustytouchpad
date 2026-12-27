@@ -1,9 +1,14 @@
 //! RustyFiles' look (`look.json`) as the HUD and the tray icon draw it (docs/addons.md, the list's "look" rule): the theme and
-//! its palette (card, text, border, accent, accent text), the interface font, the text size and the language. Read at start and
-//! watched while running.
+//! its palette (card, text, border, accent, accent text), the material, the interface font, the text size and the language.
+//! Read at start and watched while running.
 //!
-//! When there is no `look.json` (a first start, or a shortcut before rustyfiles ever wrote one) the add-on draws in the system's
-//! own theme instead: dark or light from Windows, with Windows' accent colour, as docs/addons.md says.
+//! The launcher lets the user pick a theme, a material and the HUD's position of its own (the add-on's own settings override
+//! the look, which docs/addons.md allows): `auto` follows `look.json`; `windows`, `light`, `dark` and `black` use the system or a
+//! fixed dark/light base with RustyFiles' accent colour; the material can be overridden with `HyperGlass`, `Glass`, `Solid`,
+//! `Mica` or `Acrylic`.
+//!
+//! When there is no `look.json` the add-on draws in the system's own theme instead: dark or light from Windows, with Windows'
+//! accent colour, as docs/addons.md says.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -85,6 +90,73 @@ impl Col {
     }
 }
 
+/// The HUD's material. There is no real backdrop behind a click-through layered capsule, so the glass materials are drawn as
+/// translucent, tinted surfaces with a stronger sheen and edge (they let the desktop show through, blurred only in spirit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Material {
+    Solid,
+    Mica,
+    Acrylic,
+    Glass,
+    HyperGlass,
+}
+
+impl Material {
+    pub fn from_id(id: &str) -> Option<Material> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "solid" => Some(Material::Solid),
+            "mica" | "mica_alt" => Some(Material::Mica),
+            "acrylic" => Some(Material::Acrylic),
+            "glass" => Some(Material::Glass),
+            "hyperglass" => Some(Material::HyperGlass),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Material::Solid => "Solid",
+            Material::Mica => "Mica",
+            Material::Acrylic => "Acrylic",
+            Material::Glass => "Glass",
+            Material::HyperGlass => "HyperGlass",
+        }
+    }
+}
+
+/// The launcher's choices for the HUD (saved in the add-on's settings; `auto` follows `look.json`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HudSettings {
+    /// `auto` | `windows` | `light` | `dark` | `black`
+    pub theme: String,
+    /// `auto` | `hyperglass` | `glass` | `solid` | `mica` | `acrylic`
+    pub material: String,
+    /// `bottom` | `top` | `top_right` | `top_left`
+    pub position: String,
+    pub show: bool,
+}
+
+impl Default for HudSettings {
+    fn default() -> Self {
+        HudSettings { theme: "auto".into(), material: "auto".into(), position: "bottom".into(), show: true }
+    }
+}
+
+/// The launcher's theme choices: (id, label, description).
+pub const HUD_THEMES: [(&str, &str, &str); 5] = [
+    ("auto", "RustyFiles", "Follows RustyFiles' theme, colours and accent from look.json, live."),
+    ("windows", "Windows", "Follows Windows' own dark or light theme and accent colour."),
+    ("light", "Light", "A light capsule with RustyFiles' accent colour."),
+    ("dark", "Dark", "A dark capsule with RustyFiles' accent colour."),
+    ("black", "Black", "A nearly black capsule with RustyFiles' accent colour."),
+];
+
+/// The launcher's material choices: (id, label).
+pub const HUD_MATERIALS: [(&str, &str); 6] = [("auto", "Auto (look)"), ("hyperglass", "HyperGlass"), ("glass", "Glass"), ("solid", "Solid"), ("mica", "Mica"), ("acrylic", "Acrylic")];
+
+/// The launcher's position choices: (id, label).
+pub const HUD_POSITIONS: [(&str, &str); 4] = [("bottom", "Bottom centre"), ("top", "Top centre"), ("top_right", "Top right"), ("top_left", "Top left")];
+
 /// What the add-on takes from `look.json`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -97,9 +169,10 @@ pub struct Look {
     pub card: Col,
     pub font: String,
     pub text_percent: f32,
+    pub material: String,
 }
 
-/// The colours a look file leaves out: the sage-like defaults of docs/addons.md for dark, neutral ones for light.
+/// The colours a look file leaves out: warm-neutral defaults for dark, Windows-like ones for light.
 fn theme_defaults(theme: &str) -> (Col, Col, Col, Col) {
     // (card, text, border, accent)
     if theme == "light" {
@@ -149,7 +222,6 @@ impl Look {
             .filter(|rgb| *rgb != 0)
             .map(|rgb| Col::rgb8(((rgb >> 16) & 0xFF) as u8, ((rgb >> 8) & 0xFF) as u8, (rgb & 0xFF) as u8))
             .unwrap_or(def_accent);
-        // (Windows' accent is used as it is; on a dark capsule a touch of white keeps it readable, like Windows lightens its own)
         let accent = if dark { accent.mix(Col::WHITE, 0.22) } else { accent };
         let accent_text = if accent.luminance() > 0.6 { Col::rgb8(0x0A, 0x0A, 0x0A).a(0.95) } else { Col::WHITE };
         let lang = if cli_lang.trim().is_empty() || cli_lang.trim().eq_ignore_ascii_case("system") { "en" } else { cli_lang.trim() };
@@ -163,6 +235,7 @@ impl Look {
             card,
             font: "Segoe UI Variable Text".to_string(),
             text_percent: 100.0,
+            material: "mica".to_string(),
         }
     }
 
@@ -203,6 +276,7 @@ impl Look {
             .map(|p| p as f32)
             .filter(|p| p.is_finite() && *p > 0.0)
             .unwrap_or(100.0);
+        let material = v.get("material").and_then(|m| m.as_str()).unwrap_or("solid").trim().to_ascii_lowercase();
         Some(Look {
             theme,
             language,
@@ -213,6 +287,7 @@ impl Look {
             card: col("card", def_card),
             font,
             text_percent,
+            material,
         })
     }
 
@@ -249,6 +324,10 @@ pub struct Ink {
     pub font: String,
     pub text_scale: f32,
     pub lang: String,
+    pub material: Material,
+    /// `bottom`, `top`, `top_right` or `top_left`.
+    pub position: String,
+    pub show: bool,
 }
 
 pub fn ink(look: &Look) -> Ink {
@@ -280,7 +359,87 @@ pub fn ink(look: &Look) -> Ink {
         font,
         text_scale: (look.text_percent / 100.0).clamp(0.85, 1.25),
         lang,
+        material: Material::from_id(&look.material).unwrap_or(Material::Solid),
+        position: "bottom".to_string(),
+        show: true,
     }
+}
+
+/// The material a look.json names: RustyFiles' glass is HyperGlass; mica/mica_alt, crylic and solid map to their
+/// own; anything unknown is Mica. Pure.
+fn material_of_look(material: &str) -> Material {
+    match material.trim().to_ascii_lowercase().as_str() {
+        "glass" | "hyperglass" => Material::HyperGlass,
+        "mica" | "mica_alt" => Material::Mica,
+        "acrylic" => Material::Acrylic,
+        "solid" => Material::Solid,
+        _ => Material::Mica,
+    }
+}
+
+/// The HUD's effective look: RustyFiles' look and the user's own choices from the launcher (theme, material, position, show).
+pub fn ink_for(look: &Look, hud: &HudSettings) -> Ink {
+    // 1. The base theme: the look file itself (`auto`), the system's theme, or a fixed light / dark / black with the look's accent.
+    let base: Look = match hud.theme.as_str() {
+        "windows" => {
+            let mut sys = Look::from_system(&look.language);
+            sys.font = look.font.clone();
+            sys.text_percent = look.text_percent;
+            sys.material = look.material.clone();
+            sys
+        }
+        "light" | "dark" | "black" => {
+            let theme = hud.theme.as_str();
+            let (card, text, border, _) = theme_defaults(theme);
+            let raw_accent = look.accent;
+            // (a dark fixed theme with a dark accent from a light theme gets the same lift Windows gives its dark accent)
+            let accent = if theme != "light" && raw_accent.luminance() < 0.42 { raw_accent.mix(Col::WHITE, 0.24) } else { raw_accent };
+            let accent_text = if accent.luminance() > 0.58 { Col::rgb8(0x0A, 0x0A, 0x0A).a(0.95) } else { Col::WHITE };
+            Look {
+                theme: theme.to_string(),
+                language: look.language.clone(),
+                accent,
+                accent_text,
+                text,
+                border,
+                card,
+                font: look.font.clone(),
+                text_percent: look.text_percent,
+                material: look.material.clone(),
+            }
+        }
+        // ("auto" and anything unknown follow RustyFiles' look)
+        _ => look.clone(),
+    };
+
+    // 2. The material: the user's choice, or the one of the look file (`auto`).
+    let material = if hud.material == "auto" { material_of_look(&look.material) } else { Material::from_id(&hud.material).unwrap_or(Material::Solid) };
+
+    // 3. Material treatment: translucency, tint and a stronger edge for the glass materials.
+    let mut out = ink(&base);
+    let (top_a, bottom_a, tint, border_min) = match material {
+        Material::Solid => (0.96, 0.96, 0.0, 0.08),
+        Material::Mica => (0.93, 0.92, 0.10, 0.12),
+        Material::Acrylic => (0.80, 0.78, 0.05, 0.22),
+        Material::Glass => (0.70, 0.68, 0.0, 0.24),
+        Material::HyperGlass => (0.58, 0.56, 0.08, 0.30),
+    };
+    if material != Material::Solid {
+        let top = out.surface_top;
+        let bottom = out.surface_bottom;
+        let tinted_top = top.mix(out.accent.a(top.a), tint);
+        let tinted_bottom = bottom.mix(out.accent.a(bottom.a), tint);
+        out.surface_top = tinted_top.a(if out.dark { top_a } else { (top_a + 0.14).min(0.98) });
+        out.surface_bottom = tinted_bottom.a(if out.dark { bottom_a } else { (bottom_a + 0.16).min(0.98) });
+        out.border = out.border.a(out.border.a.max(border_min));
+    }
+    out.material = material;
+    out.position = match hud.position.as_str() {
+        "top" | "top_right" | "top_left" => hud.position.clone(),
+        _ => "bottom".to_string(),
+    };
+    out.show = hud.show;
+    out
 }
 
 /// The add-on's own words in the language rustyfiles is set to (English when it has none).
@@ -333,6 +492,10 @@ pub fn watch(path: Option<PathBuf>, initial: Look, on_change: impl Fn(Look) + Se
 mod tests {
     use super::*;
 
+    fn auto() -> HudSettings {
+        HudSettings::default()
+    }
+
     #[test]
     fn colours_parse_with_and_without_alpha() {
         assert_eq!(Col::hex("#FF8000").unwrap().argb(), 0xFFFF8000);
@@ -347,43 +510,89 @@ mod tests {
         assert_eq!(bgr_to_rgb(0xFFAE7831), 0x3178AE);
     }
 
+    const SAGE: &str = r##"{
+      "version": 1, "theme": "light", "language": "en", "accent": "#2F7D4F", "font": "Segoe UI Variable Text", "text_percent": 100,
+      "material": "glass", "colors": { "card": "#FFFFFF", "text": "#1B2A1E", "border": "#22382633", "accent_text": "#FFFFFF" }
+    }"##;
+
     #[test]
-    fn a_look_file_gives_the_theme_accent_palette_font_and_words() {
-        let text = r##"{
-          "version": 1, "theme": "dark", "language": "en", "accent": "#6FCF97", "font": "Segoe UI Variable Text", "text_percent": 100,
-          "material": "glass", "colors": { "card": "#232B25", "text": "#E4EDE6", "border": "#CFE8D426", "accent_text": "#06241A" }
-        }"##;
-        let look = Look::parse(text).unwrap();
-        assert_eq!(look.theme, "dark");
+    fn a_look_file_gives_the_theme_accent_palette_font_and_material() {
+        let look = Look::parse(SAGE).unwrap();
+        assert_eq!(look.theme, "light");
         assert_eq!(look.language, "en");
-        assert_eq!(look.accent.argb(), 0xFF6FCF97);
-        assert_eq!(look.accent_text.argb(), 0xFF06241A);
+        assert_eq!(look.accent.argb(), 0xFF2F7D4F);
+        assert_eq!(look.accent_text.argb(), 0xFFFFFFFF);
+        assert_eq!(look.material, "glass");
         assert_eq!(look.font, "Segoe UI Variable Text");
-        let i = ink(&look);
-        assert!(i.dark);
-        // the HUD follows RustyFiles' look: its accent, card colour, text, border and font come straight from the file
-        assert_eq!(i.accent.argb(), 0xFF6FCF97);
-        assert_eq!((i.surface_bottom.r * 255.0).round() as u8, 0x23);
-        assert_eq!((i.surface_bottom.g * 255.0).round() as u8, 0x2B);
-        assert_eq!((i.surface_bottom.b * 255.0).round() as u8, 0x25);
-        assert_eq!(i.font, "Segoe UI Variable Text");
+        let i = ink_for(&look, &auto());
+        assert!(!i.dark);
+        // auto: the HUD follows RustyFiles' look: accent, card colour, text and the look's material (glass -> hyperglass)
+        assert_eq!(i.accent.argb(), 0xFF2F7D4F);
+        // (glass is a translucent card: mostly white, tinted a little with the accent, with a lowered alpha)
+        assert!(i.surface_bottom.r > 0.85 && i.surface_bottom.luminance() > 0.8, "the white card is the capsule's bottom colour, tinted");
+        assert!(i.surface_bottom.a < 0.75, "glass lets what is behind show through");
+        assert_eq!(i.material, Material::HyperGlass);
+        assert_eq!(i.position, "bottom");
+        assert!(i.show);
         assert_eq!(words(&i.lang).enabled, "Enabled");
         assert_eq!(words("fa").exit, "خروج");
     }
 
     #[test]
+    fn theme_material_and_position_choices_override_the_look() {
+        let look = Look::parse(SAGE).unwrap();
+        // fixed dark theme: dark card, light text, the look's accent lifted for dark, chosen material
+        let dark = ink_for(&look, &HudSettings { theme: "dark".into(), material: "solid".into(), position: "top_right".into(), show: true });
+        assert!(dark.dark);
+        assert!(dark.text.luminance() > 0.8);
+        assert!(dark.surface_bottom.luminance() < 0.25);
+        assert!(dark.accent.g > dark.accent.r, "still RustyFiles' green accent, lifted");
+        assert_eq!(dark.material, Material::Solid);
+        assert_eq!(dark.position, "top_right");
+        // black: nearly black; light: light even from a dark look
+        let black = ink_for(&look, &HudSettings { theme: "black".into(), material: "auto".into(), position: "bottom".into(), show: true });
+        assert!(black.surface_bottom.luminance() < 0.1, "black theme is nearly black even tinted by the look's glass material");
+        let black_solid = ink_for(&look, &HudSettings { theme: "black".into(), material: "solid".into(), position: "bottom".into(), show: true });
+        assert!(black_solid.surface_bottom.luminance() < 0.05, "solid black is opaque, nearly black");
+        let light = ink_for(&look, &HudSettings { theme: "light".into(), material: "auto".into(), position: "bottom".into(), show: true });
+        assert!(!light.dark);
+        assert!(light.text.luminance() < 0.25);
+        // windows: neutral, independent of the light look's green card
+        let win = ink_for(&look, &HudSettings { theme: "windows".into(), material: "acrylic".into(), position: "top".into(), show: false });
+        assert_eq!(win.material, Material::Acrylic);
+        assert_eq!(win.position, "top");
+        assert!(!win.show);
+        assert_eq!(win.font, look.font, "the font still comes from the look");
+    }
+
+    #[test]
+    fn materials_make_the_capsule_more_translucent_with_a_stronger_edge() {
+        let look = Look::parse(SAGE).unwrap();
+        let alpha = |m: &str| {
+            let i = ink_for(&look, &HudSettings { theme: "dark".into(), material: m.into(), position: "bottom".into(), show: true });
+            (i.surface_top.a, i.border.a)
+        };
+        let (solid_a, solid_b) = alpha("solid");
+        let (mica_a, mica_b) = alpha("mica");
+        let (acrylic_a, acrylic_b) = alpha("acrylic");
+        let (glass_a, glass_b) = alpha("glass");
+        let (hyper_a, hyper_b) = alpha("hyperglass");
+        assert!(solid_a >= mica_a && mica_a > acrylic_a && acrylic_a > glass_a && glass_a > hyper_a, "solid > mica > acrylic > glass > hyperglass");
+        assert!(solid_b < mica_b && mica_b < acrylic_b && acrylic_b < glass_b && glass_b < hyper_b, "the glassier, the stronger the border");
+    }
+
+    #[test]
     fn missing_fields_get_the_theme_defaults_and_light_is_not_dark() {
         let look = Look::parse(r##"{ "theme": "light" }"##).unwrap();
-        let i = ink(&look);
+        let i = ink_for(&look, &auto());
         assert!(!i.dark);
         assert!(i.text.luminance() < 0.25, "light theme text is dark");
         assert!(i.surface_bottom.luminance() > 0.8, "light theme surface is light");
-        assert!(i.accent.b > i.accent.r, "light default accent is Windows' blue");
         let unknown = Look::parse(r##"{ "theme": "neon" }"##).unwrap();
         assert_eq!(unknown.theme, "dark");
         assert!(Look::parse("[]").is_none());
         assert!(Look::parse("not json").is_none());
-        let black = ink(&Look::parse(r##"{ "theme": "black", "accent": "#29F7FF" }"##).unwrap());
+        let black = ink_for(&Look::parse(r##"{ "theme": "black", "accent": "#29F7FF" }"##).unwrap(), &auto());
         assert!(black.dark);
         assert!(black.surface_bottom.luminance() < 0.05, "black theme is opaque, nearly black");
     }
@@ -392,18 +601,18 @@ mod tests {
     fn text_size_scales_the_hud_text_between_sane_limits() {
         let mut look = Look::from_system("en");
         look.text_percent = 125.0;
-        assert_eq!(ink(&look).text_scale, 1.25);
+        assert_eq!(ink_for(&look, &auto()).text_scale, 1.25);
         look.text_percent = 300.0;
-        assert_eq!(ink(&look).text_scale, 1.25);
+        assert_eq!(ink_for(&look, &auto()).text_scale, 1.25);
         look.text_percent = 10.0;
-        assert_eq!(ink(&look).text_scale, 0.85);
+        assert_eq!(ink_for(&look, &auto()).text_scale, 0.85);
     }
 
     #[test]
     fn persian_uses_a_font_with_its_letters_and_its_own_words() {
         let mut look = Look::from_system("fa");
         look.language = "fa".into();
-        let i = ink(&look);
+        let i = ink_for(&look, &auto());
         assert_eq!(i.font, "Segoe UI");
         assert_eq!(words(&i.lang).enabled, "فعال");
         assert_eq!(words("de").enabled, "Enabled", "a language the add-on does not have falls back to English");
@@ -416,7 +625,7 @@ mod tests {
         assert!(look.theme == "dark" || look.theme == "light");
         assert_eq!(look.language, "en");
         assert_eq!(look.text_percent, 100.0);
-        let i = ink(&look);
+        let i = ink_for(&look, &auto());
         assert_eq!(i.dark, look.theme == "dark");
         assert!(i.text.luminance() != 0.5, "text has a definite lightness");
         let fallback = Look::from_system("system");

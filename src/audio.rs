@@ -62,15 +62,28 @@ impl Audio {
         }
     }
 
-    /// One step of 1% (`delta` +1 or -1). An upward step lifts the mute once the level is above nothing, as the wheel over
-    /// RustyFiles' volume symbol does. `None` when there is no output device that answers.
-    pub fn step(&mut self, delta: i32) -> Option<VolumeState> {
+    /// Toggles the default output's mute without changing its level. `None` when no output device answers.
+    pub fn toggle_muted(&mut self) -> Option<VolumeState> {
         let ep = self.endpoint()?;
         unsafe {
             let level = ep.GetMasterVolumeLevelScalar().ok()?.clamp(0.0, 1.0);
             let muted = ep.GetMute().ok()?.as_bool();
-            let after = step_level(level, delta);
-            let unmute = muted && delta > 0 && after > 0.0;
+            let after_muted = !muted;
+            ep.SetMute(after_muted, std::ptr::null()).ok()?;
+            Some(VolumeState { level, muted: after_muted })
+        }
+    }
+
+    /// One step of `step` (e.g. 0.01 for 1%; the launcher's "Level step") in the `delta` direction (+1 or -1). An upward step
+    /// lifts the mute once the level is above nothing when `unmute_on_up` is on, as the wheel over RustyFiles' volume symbol
+    /// does. `None` when there is no output device that answers.
+    pub fn step(&mut self, delta: i32, step: f32, unmute_on_up: bool) -> Option<VolumeState> {
+        let ep = self.endpoint()?;
+        unsafe {
+            let level = ep.GetMasterVolumeLevelScalar().ok()?.clamp(0.0, 1.0);
+            let muted = ep.GetMute().ok()?.as_bool();
+            let after = step_level(level, delta, step);
+            let unmute = unmute_on_up && muted && delta > 0 && after > 0.0;
             ep.SetMasterVolumeLevelScalar(after, std::ptr::null()).ok()?;
             if unmute {
                 let _ = ep.SetMute(false, std::ptr::null());

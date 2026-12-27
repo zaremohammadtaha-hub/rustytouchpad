@@ -12,6 +12,14 @@ use windows::Win32::Graphics::GdiPlus::*;
 
 use crate::look::Col;
 
+/// Horizontal alignment of a line of text inside its box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
 /// Starts GDI+ once for the process. False when it could not start (the HUD then simply stays hidden).
 pub fn startup() -> bool {
     static OK: OnceLock<bool> = OnceLock::new();
@@ -241,6 +249,12 @@ impl Gfx {
     /// Text at `(x, y)` inside a box of `(w, h)` logical pixels, drawn with the generic typographic format (no leading margin).
     #[allow(clippy::too_many_arguments)]
     pub fn text(&self, text: &str, family: &str, x: f32, y: f32, w: f32, h: f32, size_px: f32, bold: bool, c: Col, align_right: bool) {
+        self.text_in(text, family, x, y, w, h, size_px, bold, c, if align_right { Align::Right } else { Align::Left });
+    }
+
+    /// Like [`Gfx::text`], with left, centre or right alignment inside the box.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_in(&self, text: &str, family: &str, x: f32, y: f32, w: f32, h: f32, size_px: f32, bold: bool, c: Col, align: Align) {
         if text.is_empty() {
             return;
         }
@@ -252,16 +266,26 @@ impl Gfx {
             if GdipCreateSolidFill(c.argb(), &mut brush) != Ok {
                 return;
             }
+            // (the generic typographic format is GDI+'s one global object shared with the HUD thread: work on a clone and always
+            // set the alignment, so a centred line here cannot leave the next left-aligned line centred)
+            let mut generic: *mut GpStringFormat = null_mut();
+            if GdipStringFormatGetGenericTypographic(&mut generic) != Ok || generic.is_null() {
+                let _ = GdipDeleteBrush(brush as *mut GpBrush);
+                return;
+            }
             let mut format: *mut GpStringFormat = null_mut();
-            if GdipStringFormatGetGenericTypographic(&mut format) != Ok {
+            if GdipCloneStringFormat(generic, &mut format) != Ok || format.is_null() {
                 let _ = GdipDeleteBrush(brush as *mut GpBrush);
                 return;
             }
             let _ = GdipSetStringFormatFlags(format, StringFormatFlagsNoWrap.0 | StringFormatFlagsNoClip.0);
             let _ = GdipSetStringFormatTrimming(format, StringTrimmingNone);
-            if align_right {
-                let _ = GdipSetStringFormatAlign(format, StringAlignmentFar);
-            }
+            let alignment = match align {
+                Align::Left => StringAlignmentNear,
+                Align::Center => StringAlignmentCenter,
+                Align::Right => StringAlignmentFar,
+            };
+            let _ = GdipSetStringFormatAlign(format, alignment);
             let rect = RectF { X: x * self.s, Y: y * self.s, Width: w * self.s, Height: h * self.s };
             let mut drawn = false;
             for name in &names {

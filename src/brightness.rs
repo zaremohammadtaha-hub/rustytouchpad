@@ -234,15 +234,16 @@ impl Brightness {
         Brightness { lcd: None, lcd_missing: false, ddc: None, ddc_snap: None, ddc_tried: false }
     }
 
-    /// One step of 5% (`delta` +1 or -1) on the first display that answers. Returns the new level 0..1.
-    pub fn step(&mut self, delta: i32) -> Option<f32> {
-        if let Some(level) = self.step_lcd(delta) {
+    /// One step of `step` (e.g. 0.01 for 1%; the launcher's "Level step") in the `delta` direction (+1 or -1) on the first
+    /// display that answers. Returns the new level 0..1.
+    pub fn step(&mut self, delta: i32, step: f32) -> Option<f32> {
+        if let Some(level) = self.step_lcd(delta, step) {
             return Some(level);
         }
-        self.step_ddc(delta)
+        self.step_ddc(delta, step)
     }
 
-    fn step_lcd(&mut self, delta: i32) -> Option<f32> {
+    fn step_lcd(&mut self, delta: i32, step: f32) -> Option<f32> {
         if self.lcd.is_none() {
             if self.lcd_missing {
                 return None;
@@ -263,7 +264,7 @@ impl Brightness {
                 return None;
             }
         };
-        let after = step_level(current as f32 / 100.0, delta);
+        let after = step_level(current as f32 / 100.0, delta, step);
         let percent = (after * 100.0).round().clamp(0.0, 100.0) as u8;
         let written = self.lcd.as_ref().is_some_and(|l| l.write_level(percent));
         if written {
@@ -274,7 +275,7 @@ impl Brightness {
         }
     }
 
-    fn step_ddc(&mut self, delta: i32) -> Option<f32> {
+    fn step_ddc(&mut self, delta: i32, step: f32) -> Option<f32> {
         if self.ddc.is_none() && !self.ddc_tried {
             self.ddc_tried = true;
             if let Some((ddc, snap)) = Ddc::open_first() {
@@ -285,7 +286,7 @@ impl Brightness {
         }
         let ddc = self.ddc.as_mut()?;
         let snap = self.ddc_snap?;
-        let after = step_level(snap.fraction(), delta);
+        let after = step_level(snap.fraction(), delta, step);
         let value = value_at(snap.min, snap.max, after);
         ddc.write(value);
         self.ddc_snap = Some(Snap { min: snap.min, value, max: snap.max });

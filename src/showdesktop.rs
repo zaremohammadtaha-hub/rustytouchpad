@@ -333,13 +333,13 @@ pub enum DesktopCmd {
     ReturnToLast,
 }
 
-fn class_of(hwnd: HWND) -> String {
+pub(crate) fn class_of(hwnd: HWND) -> String {
     let mut class = [0u16; 128];
     let n = unsafe { GetClassNameW(hwnd, &mut class) };
     String::from_utf16_lossy(&class[..n.max(0) as usize])
 }
 
-fn cloaked(hwnd: HWND) -> bool {
+pub(crate) fn cloaked(hwnd: HWND) -> bool {
     let mut value = 0u32;
     let hr = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut value as *mut u32 as *mut _, size_of::<u32>() as u32) };
     hr.is_ok() && value != 0

@@ -1,24 +1,28 @@
 //! RustyTouchpad: touchpad gestures for RustyFiles as a standalone add-on.
 //!
-//! * Three fingers swiped down: Show Desktop. Three fingers swiped up, while on the desktop: back to the last window.
-//! * Four fingers swiped up or down: the output volume, 1% a step (up is louder; smooth, not in 5% blocks).
-//! * Four fingers swiped right or left: the display brightness, 1% a step (right is brighter).
-//! * Two fingers tapped: play/pause what is playing. Three fingers tapped: next track; two quick three-finger taps: previous.
+//! The gestures come from the touchpad's raw HID reports (`touchpad`), so they work wherever the pointer is. What each gesture
+//! does is chosen in the launcher (`launcher`, opened from the tray, `--launcher`, or `--send launcher`) and saved in
+//! `%APPDATA%\rustytouchpad\settings.json`: every swipe direction and tap of three and four fingers, two-finger tap, double
+//! three-finger tap, tuning (distances, tap times, step size, inverted axes, unmute), and the HUD's theme, material and position.
+//! The default map is the add-on's original behaviour: three fingers down shows the desktop, three fingers up goes back to the
+//! last window, four fingers change the volume and brightness in smooth 1% steps, two fingers tap toggles play/pause, three
+//! fingers tap goes to the next track and two quick ones to the previous.
 //!
-//! The gestures come from the touchpad's raw HID reports (`touchpad`), so they work wherever the pointer is. A HUD capsule at the
-//! bottom centre of the monitor follows the level steps (`hud`), drawn in Windows' own dark or light theme and accent (`look`,
-//! with the font, text size and language from rustyfiles' look). The add-on lives in the notification area (`tray icon`): its
-//! menu turns the gestures on or off, starts it with Windows, or exits.
+//! The HUD capsule (`hud`) follows RustyFiles' look (`look`, watched live, with the launcher's overrides) and the tray icon's
+//! menu turns the gestures on or off, opens the launcher, starts the add-on with Windows, or exits.
 //!
-//! Control from the outside: a second start shows the current volume in the HUD; `--send <command>` talks to the running copy over
-//! its named pipe (`pipe`); `--uninstall` removes the start-with-Windows entry and the add-on's own settings and log.
+//! Control from the outside: a second start asks the running copy for a sign of life; `--send <command>` talks to the running
+//! copy over its named pipe (`pipe`); `--uninstall` removes the start-with-Windows entry and the add-on's own settings and log.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
 mod audio;
 mod brightness;
+mod canvas;
 mod gfx;
 mod hud;
+mod launcher;
 mod logger;
 mod look;
 mod media;
@@ -48,34 +52,37 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use hud::{HudKind, HudMsg};
-use look::Ink;
+use look::{Ink, Look};
+use settings::{GestureSlot, Settings};
 use showdesktop::DesktopCmd;
-use touchpad::GestureEvent;
+use touchpad::{Dir, GestureEvent};
 
-/// What the action thread carries out, one at a time: a gesture, a HUD preview, or the current volume.
+/// What the action thread carries out, one at a time: a recognised gesture, a slot triggered by hand (`--send trigger`), an
+/// action run by id (`--send action`), a HUD preview, or a mute toggle.
 enum Action {
     Gesture(GestureEvent),
+    TriggerSlot(GestureSlot),
+    RunAction(String),
+    ResolveTapThree(u64),
     PreviewVolume { level: f32, muted: bool },
     PreviewBrightness { level: f32 },
     ShowCurrentVolume,
     SetMuted(bool),
-    /// The pause after a single three-finger tap: if no second tap took it back, it becomes "next track".
-    ResolveTapThree(u64),
 }
-
-/// How close two three-finger taps must follow each other to count as a double tap (previous track instead of next).
-const TAP_THREE_DOUBLE_MS: u64 = 360;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_REFRESH_ICON: u32 = WM_APP + 2;
 const WM_QUIT_REQUEST: u32 = WM_APP + 3;
+const WM_OPEN_LAUNCHER: u32 = WM_APP + 4;
 
+const CMD_OPEN: usize = 1000;
 const CMD_ENABLED: usize = 1001;
 const CMD_STARTUP: usize = 1002;
 const CMD_EXIT: usize = 1003;
 
 static ACTIONS: OnceLock<Sender<Action>> = OnceLock::new();
 static HUD: OnceLock<Sender<HudMsg>> = OnceLock::new();
+static LOOK: OnceLock<RwLock<Look>> = OnceLock::new();
 static INK: OnceLock<RwLock<Arc<Ink>>> = OnceLock::new();
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRAY_ICON: AtomicIsize = AtomicIsize::new(0);
@@ -110,11 +117,12 @@ fn main() {
             }
         }
     }
+    let want_launcher = args.iter().any(|a| a == "--launcher" || a == "--settings");
     let mut cli_lang = String::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            // (`--theme` is accepted and ignored: the HUD draws in Windows' own dark or light theme, as the user asked)
+            // (`--theme` is accepted and ignored: the HUD draws in RustyFiles' look, or the launcher's theme choice)
             "--theme" if i + 1 < args.len() => i += 2,
             "--lang" if i + 1 < args.len() => {
                 cli_lang = args[i + 1].clone();
@@ -132,9 +140,10 @@ fn main() {
         std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
     );
     if pipe::already_running() {
-        // another copy is in charge: ask it to show itself, then leave
+        // another copy is in charge: ask it for the launcher or a sign of life, then leave
+        let command = if want_launcher { "launcher" } else { "activate" };
         for _ in 0..12 {
-            if pipe::send("activate").is_ok() {
+            if pipe::send(command).is_ok() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(120));
@@ -149,17 +158,22 @@ fn main() {
     // RustyFiles' look when it is there (docs/addons.md: the add-on follows it while running), the system theme when it is not.
     let look_path = look::look_path();
     let look_now = look_path.as_ref().and_then(|p| look::Look::load(p)).unwrap_or_else(|| look::Look::from_system(&cli_lang));
-    let ink_now = Arc::new(look::ink(&look_now));
+    let s_now = settings::current();
+    let ink_now = Arc::new(look::ink_for(&look_now, &s_now.hud));
+    let _ = LOOK.set(RwLock::new(look_now.clone()));
     let _ = INK.set(RwLock::new(ink_now.clone()));
     crate::note!(
-        "look: {:?} -> {} theme, language {}, accent #{:06X}",
+        "look: {:?} -> {} theme, material {}, language {}, accent #{:06X}; settings: enabled {}, {} gestures",
         look_path,
         look_now.theme,
+        ink_now.material.label(),
         look_now.language,
-        look_now.accent.argb() & 0x00FF_FFFF
+        look_now.accent.argb() & 0x00FF_FFFF,
+        s_now.enabled,
+        GestureSlot::ALL.iter().filter(|slot| s_now.gestures.get(**slot) != "none").count()
     );
 
-    // The HUD thread, then the action thread (volume, brightness, Show Desktop).
+    // The HUD thread, then the action thread (gestures, actions, volume, brightness, Show Desktop).
     let (hud_tx, hud_rx) = channel::<HudMsg>();
     let _ = HUD.set(hud_tx.clone());
     hud::spawn(hud_rx, ink_now);
@@ -168,14 +182,12 @@ fn main() {
     let _ = ACTIONS.set(act_tx.clone());
     spawn_actions(act_rx, act_tx.clone(), hud_tx.clone(), sd_tx);
 
-    // The touchpad worker hands its gestures to the action thread.
+    // The touchpad worker hands its gestures to the action thread; the settings decide what each one does.
     let gesture_tx = act_tx.clone();
     touchpad::set_handler(Some(Box::new(move |event| {
         let _ = gesture_tx.send(Action::Gesture(event));
     })));
-    let enabled = settings::current().enabled;
-    touchpad::set_enabled(enabled);
-    crate::note!("gestures {}", if enabled { "enabled" } else { "disabled in settings" });
+    apply_settings();
 
     // The tray window (hidden) receives the icon's clicks, the TaskbarCreated broadcast and the menu commands.
     let tray = create_tray_window();
@@ -189,27 +201,28 @@ fn main() {
     // Commands from `--send` and from a second start.
     pipe::serve(handle_command);
 
-    // Follow RustyFiles' look (theme, colours, accent, font, text size, language) while running.
+    // Follow RustyFiles' look (theme, colours, accent, font, text size, language, material) while running.
     look::watch(look_path.clone(), look_now, move |new_look| {
-        let new_ink = Arc::new(look::ink(&new_look));
-        if let Some(lock) = INK.get() {
+        if let Some(lock) = LOOK.get() {
             if let Ok(mut guard) = lock.write() {
-                *guard = new_ink.clone();
+                *guard = new_look.clone();
             }
         }
-        if let Some(tx) = HUD.get() {
-            let _ = tx.send(HudMsg::Look(new_ink));
-        }
-        post_to_tray(WM_REFRESH_ICON);
+        apply_settings();
         crate::note!(
-            "look: changed -> {} theme, language {}, accent #{:06X}, font {} / {}%",
+            "look: changed -> {} theme, material {}, language {}, accent #{:06X}, font {} / {}%",
             new_look.theme,
+            new_look.material,
             new_look.language,
             new_look.accent.argb() & 0x00FF_FFFF,
             new_look.font,
             new_look.text_percent
         );
     });
+
+    if want_launcher {
+        let _ = launcher::open();
+    }
 
     // The tray's message loop: lives until Exit, `--send quit`, or Windows ending the process.
     let mut msg = MSG::default();
@@ -247,12 +260,16 @@ fn attach_parent_console() {
 fn print_help() {
     println!(
         "rustytouchpad {} - touchpad gestures for RustyFiles\n\
-         usage: rustytouchpad [--theme <system|light|dark|black>] [--lang <code>]\n\
+         usage: rustytouchpad [--launcher] [--lang <code>]\n\
          \x20      rustytouchpad --send <command>\n\
          \x20      rustytouchpad --uninstall\n\
-         commands: ping, status, activate, enable, disable, toggle, volume-up, volume-down, brightness-up, brightness-down,\n\
-         \x20         show-desktop, last-window, play-pause, next, prev, mute on|off,\n\
-         \x20         preview volume <0-100> [muted], preview brightness <0-100>, startup [on|off], quit",
+         commands: ping, status, activate, launcher, enable, disable, toggle,\n\
+         \x20         trigger <slot> (tap2, tap3, tap3_double, tap4, three_up, three_down, three_left, three_right,\n\
+         \x20                         four_up, four_down, four_left, four_right),\n\
+         \x20         set <slot> <action id> (changes one gesture's action, as the launcher's dropdown does),\n\
+         \x20         action <id> (any action of the launcher, e.g. show_desktop, volume_up, next_track, copy),\n\
+         \x20         volume-up, volume-down, brightness-up, brightness-down, show-desktop, last-window, play-pause, next, prev,\n\
+         \x20         mute on|off, preview volume <0-100> [muted], preview brightness <0-100>, startup [on|off], reset, quit",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -276,55 +293,122 @@ fn uninstall() {
     }
 }
 
+/// The RustyFiles look in force (the look file, or the system theme when there is none).
+pub(crate) fn current_look() -> Look {
+    LOOK.get().and_then(|lock| lock.read().ok().map(|guard| guard.clone())).unwrap_or_else(|| Look::from_system("en"))
+}
+
+/// The HUD's resolved look now (look + the launcher's theme/material/position/show choices).
+pub(crate) fn current_ink() -> Arc<Ink> {
+    INK.get().and_then(|lock| lock.read().ok().map(|guard| guard.clone())).unwrap_or_else(|| Arc::new(look::ink_for(&current_look(), &settings::current().hud)))
+}
+
+fn update_ink(new_ink: Arc<Ink>) -> bool {
+    let Some(lock) = INK.get() else { return false };
+    let changed = {
+        let mut guard = lock.write().unwrap_or_else(|poison| poison.into_inner());
+        if *guard == new_ink {
+            false
+        } else {
+            *guard = new_ink.clone();
+            true
+        }
+    };
+    if changed {
+        if let Some(tx) = HUD.get() {
+            let _ = tx.send(HudMsg::Look(new_ink));
+        }
+        post_to_tray(WM_REFRESH_ICON);
+    }
+    changed
+}
+
+/// Pushes the current settings everywhere they are read: the recogniser's distances and tap time, whether gestures are on, and
+/// the HUD's resolved look (theme, material, position, show) for the HUD thread and the tray icon. Called at start, whenever the
+/// launcher changes a setting and whenever look.json changes.
+pub(crate) fn apply_settings() {
+    let s = settings::current();
+    touchpad::set_config(touchpad::Config {
+        four_start_mm: s.tuning.swipe_start_mm as f64,
+        step_mm: s.tuning.step_mm as f64,
+        three_start_mm: s.tuning.three_finger_mm as f64,
+        tap_ms: s.tuning.tap_ms as u64,
+    });
+    touchpad::set_enabled(s.enabled);
+    let new_ink = Arc::new(look::ink_for(&current_look(), &s.hud));
+    if update_ink(new_ink) {
+        crate::note!(
+            "look: applied theme {} / material {} / position {} (show {})",
+            s.hud.theme,
+            look::ink_for(&current_look(), &s.hud).material.label(),
+            s.hud.position,
+            s.hud.show
+        );
+    }
+}
+
 fn spawn_actions(rx: Receiver<Action>, act_tx: Sender<Action>, hud_tx: Sender<HudMsg>, sd_tx: Sender<DesktopCmd>) {
     let spawned = std::thread::Builder::new().name("rustytouchpad-actions".into()).spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let mut audio = audio::Audio::new();
         let mut brightness = brightness::Brightness::new();
-        // (a single three-finger tap waits a moment for a second one; see Action::ResolveTapThree)
+        // (a single three-finger tap waits the double-tap window for a second one; see Action::ResolveTapThree)
         let mut tap_three_pending: Option<(u64, Instant)> = None;
         let mut tap_three_next_id: u64 = 1;
         while let Ok(action) = rx.recv() {
+            let s = settings::current();
             match action {
-                Action::Gesture(GestureEvent::ShowDesktop) => {
-                    crate::note!("gesture: three fingers down -> show desktop");
-                    let _ = sd_tx.send(DesktopCmd::Toggle);
-                }
-                Action::Gesture(GestureEvent::LastWindow) => {
-                    crate::note!("gesture: three fingers up -> last window");
-                    let _ = sd_tx.send(DesktopCmd::ReturnToLast);
-                }
-                Action::Gesture(GestureEvent::VolumeUp) => volume_step(&mut audio, 1, &hud_tx),
-                Action::Gesture(GestureEvent::VolumeDown) => volume_step(&mut audio, -1, &hud_tx),
-                Action::Gesture(GestureEvent::BrightnessUp) => brightness_step(&mut brightness, 1, &hud_tx),
-                Action::Gesture(GestureEvent::BrightnessDown) => brightness_step(&mut brightness, -1, &hud_tx),
-                Action::Gesture(GestureEvent::TapTwo) => {
-                    crate::note!("gesture: two-finger tap -> play/pause");
-                    media::play_pause();
-                }
-                Action::Gesture(GestureEvent::TapThree) => {
-                    let now = Instant::now();
-                    let double = tap_three_pending.is_some_and(|(_, at)| now.saturating_duration_since(at).as_millis() as u64 <= TAP_THREE_DOUBLE_MS);
-                    if double {
-                        tap_three_pending = None;
-                        crate::note!("gesture: double three-finger tap -> previous track");
-                        media::previous_track();
-                    } else {
-                        let id = tap_three_next_id;
-                        tap_three_next_id += 1;
-                        tap_three_pending = Some((id, now));
-                        let tx = act_tx.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_millis(TAP_THREE_DOUBLE_MS));
-                            let _ = tx.send(Action::ResolveTapThree(id));
-                        });
+                Action::Gesture(GestureEvent::Tap { fingers }) => match fingers {
+                    2 => run_gesture_action(GestureSlot::Tap2, true, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx),
+                    3 => {
+                        let now = Instant::now();
+                        let window = s.tuning.double_tap_ms as u64;
+                        let double = tap_three_pending.is_some_and(|(_, at)| now.saturating_duration_since(at).as_millis() as u64 <= window);
+                        if double {
+                            tap_three_pending = None;
+                            crate::note!("gesture: three-finger tap x2");
+                            run_gesture_action(GestureSlot::Tap3Double, true, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
+                        } else {
+                            let id = tap_three_next_id;
+                            tap_three_next_id += 1;
+                            tap_three_pending = Some((id, now));
+                            let tx = act_tx.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(window));
+                                let _ = tx.send(Action::ResolveTapThree(id));
+                            });
+                        }
                     }
+                    4 => run_gesture_action(GestureSlot::Tap4, true, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx),
+                    _ => {}
+                },
+                Action::Gesture(GestureEvent::Swipe { fingers, dir, first }) => {
+                    let dir = invert_dir(dir, &s.tuning);
+                    let slot = match (fingers, dir) {
+                        (3, Dir::Up) => GestureSlot::ThreeUp,
+                        (3, Dir::Down) => GestureSlot::ThreeDown,
+                        (3, Dir::Left) => GestureSlot::ThreeLeft,
+                        (3, Dir::Right) => GestureSlot::ThreeRight,
+                        (4, Dir::Up) => GestureSlot::FourUp,
+                        (4, Dir::Down) => GestureSlot::FourDown,
+                        (4, Dir::Left) => GestureSlot::FourLeft,
+                        _ => GestureSlot::FourRight,
+                    };
+                    run_gesture_action(slot, first, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
+                }
+                Action::TriggerSlot(slot) => {
+                    crate::note!("trigger: {}", slot.key());
+                    run_gesture_action(slot, true, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
+                }
+                Action::RunAction(id) => {
+                    crate::note!("action requested: {id}");
+                    run_action(&id, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
                 }
                 Action::ResolveTapThree(id) => {
                     if tap_three_pending.is_some_and(|(pending, _)| pending == id) {
                         tap_three_pending = None;
-                        crate::note!("gesture: three-finger tap -> next track");
-                        media::next_track();
+                        crate::note!("gesture: three-finger tap");
+                        run_gesture_action(GestureSlot::Tap3, true, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
                     }
                 }
                 Action::PreviewVolume { level, muted } => {
@@ -354,28 +438,96 @@ fn spawn_actions(rx: Receiver<Action>, act_tx: Sender<Action>, hud_tx: Sender<Hu
     }
 }
 
-fn volume_step(audio: &mut audio::Audio, delta: i32, hud_tx: &Sender<HudMsg>) {
-    match audio.step(delta) {
+/// Applies the tuning's "swap up / down" and "swap left / right" switches to a swipe's direction. Pure.
+fn invert_dir(dir: Dir, t: &settings::Tuning) -> Dir {
+    match dir {
+        Dir::Up if t.invert_vertical => Dir::Down,
+        Dir::Down if t.invert_vertical => Dir::Up,
+        Dir::Left if t.invert_horizontal => Dir::Right,
+        Dir::Right if t.invert_horizontal => Dir::Left,
+        other => other,
+    }
+}
+
+/// Runs the action the settings give `slot`, if it applies: a swipe's later steps only run step actions (sound and brightness
+/// levels); every other action fires once, on the swipe's first step (or its tap).
+fn run_gesture_action(slot: GestureSlot, first: bool, s: &Settings, audio: &mut audio::Audio, brightness: &mut brightness::Brightness, hud_tx: &Sender<HudMsg>, sd_tx: &Sender<DesktopCmd>) {
+    let action = s.gestures.get(slot).to_string();
+    if action == "none" {
+        return;
+    }
+    if !first && !actions::is_step(&action) {
+        return;
+    }
+    crate::note!("gesture: {} ({}) -> {action}", slot.key(), if first { "first" } else { "step" });
+    run_action(&action, s, audio, brightness, hud_tx, sd_tx);
+}
+
+/// Carries one action out. The sound and brightness steps use Core Audio and the display handles (and show the HUD); Show
+/// Desktop goes to its worker; the media keys have their own sender; everything else is in `actions::run`.
+fn run_action(action: &str, s: &Settings, audio: &mut audio::Audio, brightness: &mut brightness::Brightness, hud_tx: &Sender<HudMsg>, sd_tx: &Sender<DesktopCmd>) {
+    let step = s.tuning.step_percent as f32 / 100.0;
+    match action {
+        "none" => {}
+        "show_desktop" => {
+            let _ = sd_tx.send(DesktopCmd::Toggle);
+        }
+        "last_window" => {
+            let _ = sd_tx.send(DesktopCmd::ReturnToLast);
+        }
+        "volume_up" => volume_step(audio, 1, step, s.tuning.unmute_on_volume_up, hud_tx),
+        "volume_down" => volume_step(audio, -1, step, false, hud_tx),
+        "volume_mute" => match audio.toggle_muted() {
+            Some(v) => {
+                crate::note!("volume: mute {}", if v.muted { "on" } else { "off" });
+                let _ = hud_tx.send(HudMsg::Show { kind: HudKind::Volume, level: v.level, muted: v.muted });
+            }
+            None => crate::note!("volume: no output device answered"),
+        },
+        "brightness_up" => brightness_step(brightness, 1, step, hud_tx),
+        "brightness_down" => brightness_step(brightness, -1, step, hud_tx),
+        "play_pause" => {
+            media::play_pause();
+        }
+        "next_track" => {
+            media::next_track();
+        }
+        "prev_track" => {
+            media::previous_track();
+        }
+        "stop_media" => {
+            media::stop_media();
+        }
+        other => {
+            actions::run(other);
+        }
+    }
+}
+
+fn volume_step(audio: &mut audio::Audio, delta: i32, step: f32, unmute_on_up: bool, hud_tx: &Sender<HudMsg>) {
+    match audio.step(delta, step, unmute_on_up) {
         Some(v) => {
-            crate::note!("volume {:+}: {}%{}", delta, (v.level * 100.0).round(), if v.muted { " (muted)" } else { "" });
+            crate::note!(
+                "volume {:+} step {}%: {}%{}",
+                delta,
+                (step * 100.0).round() as i32,
+                (v.level * 100.0).round(),
+                if v.muted { " (muted)" } else { "" }
+            );
             let _ = hud_tx.send(HudMsg::Show { kind: HudKind::Volume, level: v.level, muted: v.muted });
         }
         None => crate::note!("volume: no output device answered"),
     }
 }
 
-fn brightness_step(brightness: &mut brightness::Brightness, delta: i32, hud_tx: &Sender<HudMsg>) {
-    match brightness.step(delta) {
+fn brightness_step(brightness: &mut brightness::Brightness, delta: i32, step: f32, hud_tx: &Sender<HudMsg>) {
+    match brightness.step(delta, step) {
         Some(level) => {
-            crate::note!("brightness {:+}: {}%", delta, (level * 100.0).round());
+            crate::note!("brightness {:+} step {}%: {}%", delta, (step * 100.0).round() as i32, (level * 100.0).round());
             let _ = hud_tx.send(HudMsg::Show { kind: HudKind::Brightness, level, muted: false });
         }
         None => crate::note!("brightness: no display answered"),
     }
-}
-
-fn current_ink() -> Arc<Ink> {
-    INK.get().and_then(|lock| lock.read().ok().map(|guard| guard.clone())).unwrap_or_else(|| Arc::new(look::ink(&look::Look::from_system("en"))))
 }
 
 fn tray_hwnd() -> HWND {
@@ -476,10 +628,13 @@ fn show_menu(hwnd: HWND) {
     let startup_on = startup::is_enabled();
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return };
     let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+    let open_text = wide("Open RustyTouchpad…");
     let enabled_text = wide(words.enabled);
     let startup_text = wide(words.start_with_windows);
     let exit_text = wide(words.exit);
     unsafe {
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, PCWSTR(open_text.as_ptr()));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING | check(enabled), CMD_ENABLED, PCWSTR(enabled_text.as_ptr()));
         let _ = AppendMenuW(menu, MF_STRING | check(startup_on), CMD_STARTUP, PCWSTR(startup_text.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -492,6 +647,9 @@ fn show_menu(hwnd: HWND) {
     let _ = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
     let _ = unsafe { DestroyMenu(menu) };
     match picked.0 as usize {
+        CMD_OPEN => {
+            let _ = launcher::open();
+        }
         CMD_ENABLED => toggle_enabled(),
         CMD_STARTUP => toggle_startup(),
         CMD_EXIT => post_to_tray(WM_QUIT_REQUEST),
@@ -501,8 +659,8 @@ fn show_menu(hwnd: HWND) {
 
 fn toggle_enabled() {
     let on = !settings::current().enabled;
-    settings::set_enabled(on);
-    touchpad::set_enabled(on);
+    settings::update(|s| s.enabled = on);
+    apply_settings();
     crate::note!("gestures {} from the tray", if on { "enabled" } else { "disabled" });
 }
 
@@ -526,7 +684,8 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wparam: WPARAM, lp
             let event = (lparam.0 & 0xFFFF) as u32;
             match event {
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
-                WM_LBUTTONUP | WM_LBUTTONDBLCLK => send_action(Action::ShowCurrentVolume),
+                // (a left click opens the launcher, like Touch's tray icon opens its settings)
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK => post_to_tray(WM_OPEN_LAUNCHER),
                 _ => {}
             }
             LRESULT(0)
@@ -535,12 +694,19 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wparam: WPARAM, lp
             refresh_tray_icon();
             LRESULT(0)
         }
+        WM_OPEN_LAUNCHER => {
+            let _ = launcher::open();
+            LRESULT(0)
+        }
         WM_QUIT_REQUEST => {
             let _ = unsafe { DestroyWindow(hwnd) };
             LRESULT(0)
         }
         WM_COMMAND => {
             match (wparam.0 & 0xFFFF) as usize {
+                CMD_OPEN => {
+                    let _ = launcher::open();
+                }
                 CMD_ENABLED => toggle_enabled(),
                 CMD_STARTUP => toggle_startup(),
                 CMD_EXIT => {
@@ -564,33 +730,41 @@ fn handle_command(command: &str) -> String {
     let lower = command.trim().to_ascii_lowercase();
     let mut parts = lower.split_whitespace();
     let first = parts.next().unwrap_or("");
+    let rest: Vec<&str> = parts.collect();
     match first {
         "ping" => "pong".to_string(),
         "status" => format!(
-            "enabled={} startup={} version={}",
+            "enabled={} startup={} hud_theme={} hud_material={} hud_position={} version={}",
             if settings::current().enabled { 1 } else { 0 },
             if startup::is_enabled() { 1 } else { 0 },
+            settings::current().hud.theme,
+            settings::current().hud.material,
+            settings::current().hud.position,
             env!("CARGO_PKG_VERSION")
         ),
         "activate" => {
             send_action(Action::ShowCurrentVolume);
             "ok".to_string()
         }
+        "launcher" | "settings" => {
+            post_to_tray(WM_OPEN_LAUNCHER);
+            "ok".to_string()
+        }
         "enable" | "disable" => {
             let on = first == "enable";
-            settings::set_enabled(on);
-            touchpad::set_enabled(on);
+            settings::update(|s| s.enabled = on);
+            apply_settings();
             crate::note!("gestures {} by command", if on { "enabled" } else { "disabled" });
             "ok".to_string()
         }
         "toggle" => {
             let on = !settings::current().enabled;
-            settings::set_enabled(on);
-            touchpad::set_enabled(on);
+            settings::update(|s| s.enabled = on);
+            apply_settings();
             crate::note!("gestures {} by command", if on { "enabled" } else { "disabled" });
             if on { "enabled".to_string() } else { "disabled".to_string() }
         }
-        "startup" => match parts.next() {
+        "startup" => match rest.first().copied() {
             Some("on") => match startup::set_enabled(true) {
                 Ok(()) => "ok".to_string(),
                 Err(e) => format!("error: {e}"),
@@ -610,45 +784,73 @@ fn handle_command(command: &str) -> String {
             });
             "bye".to_string()
         }
-        "volume-up" => {
-            send_action(Action::Gesture(GestureEvent::VolumeUp));
+        "reset" => {
+            settings::update(|s| *s = Settings::default());
+            apply_settings();
             "ok".to_string()
         }
-        "volume-down" => {
-            send_action(Action::Gesture(GestureEvent::VolumeDown));
-            "ok".to_string()
+        "trigger" => match rest.first().and_then(|key| GestureSlot::from_key(key)) {
+            Some(slot) => {
+                send_action(Action::TriggerSlot(slot));
+                "ok".to_string()
+            }
+            None => "usage: trigger <tap2|tap3|tap3_double|tap4|three_up|three_down|three_left|three_right|four_up|four_down|four_left|four_right>".to_string(),
+        },
+        "set" => match (rest.first().and_then(|key| GestureSlot::from_key(key)), rest.get(1).copied()) {
+            (Some(slot), Some(action)) if actions::ACTIONS.iter().any(|a| a.id == action) => {
+                settings::update(|s| s.gestures.set(slot, action));
+                apply_settings();
+                "ok".to_string()
+            }
+            _ => "usage: set <slot> <action id>".to_string(),
+        },
+        "action" => {
+            let id = rest.join(" ");
+            if actions::ACTIONS.iter().any(|a| a.id == id) {
+                send_action(Action::RunAction(id));
+                "ok".to_string()
+            } else {
+                format!("error: unknown action {id}")
+            }
         }
-        "brightness-up" => {
-            send_action(Action::Gesture(GestureEvent::BrightnessUp));
-            "ok".to_string()
-        }
-        "brightness-down" => {
-            send_action(Action::Gesture(GestureEvent::BrightnessDown));
-            "ok".to_string()
-        }
+        // The original commands, kept for scripts: each runs its action through the same path a gesture takes.
         "show-desktop" => {
-            send_action(Action::Gesture(GestureEvent::ShowDesktop));
+            send_action(Action::RunAction("show_desktop".into()));
             "ok".to_string()
         }
         "last-window" => {
-            send_action(Action::Gesture(GestureEvent::LastWindow));
+            send_action(Action::RunAction("last_window".into()));
             "ok".to_string()
         }
         "play-pause" => {
-            send_action(Action::Gesture(GestureEvent::TapTwo));
+            send_action(Action::RunAction("play_pause".into()));
             "ok".to_string()
         }
         "next" => {
-            send_action(Action::Gesture(GestureEvent::TapThree));
+            send_action(Action::RunAction("next_track".into()));
             "ok".to_string()
         }
         "prev" => {
-            // (two three-finger taps in quick succession: the second turns the pending first into "previous")
-            send_action(Action::Gesture(GestureEvent::TapThree));
-            send_action(Action::Gesture(GestureEvent::TapThree));
+            send_action(Action::RunAction("prev_track".into()));
             "ok".to_string()
         }
-        "mute" => match parts.next() {
+        "volume-up" => {
+            send_action(Action::RunAction("volume_up".into()));
+            "ok".to_string()
+        }
+        "volume-down" => {
+            send_action(Action::RunAction("volume_down".into()));
+            "ok".to_string()
+        }
+        "brightness-up" => {
+            send_action(Action::RunAction("brightness_up".into()));
+            "ok".to_string()
+        }
+        "brightness-down" => {
+            send_action(Action::RunAction("brightness_down".into()));
+            "ok".to_string()
+        }
+        "mute" => match rest.first().copied() {
             Some("on") | Some("true") | Some("1") => {
                 send_action(Action::SetMuted(true));
                 "ok".to_string()
@@ -659,15 +861,15 @@ fn handle_command(command: &str) -> String {
             }
             _ => "usage: mute on|off".to_string(),
         },
-        "preview" => match parts.next() {
+        "preview" => match rest.first().copied() {
             Some("volume") => {
-                let level = parts.next().and_then(|v| v.parse::<f32>().ok()).map(|v| v / 100.0).unwrap_or(0.5).clamp(0.0, 1.0);
-                let muted = matches!(parts.next(), Some("muted") | Some("true") | Some("1"));
+                let level = rest.get(1).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 100.0).unwrap_or(0.5).clamp(0.0, 1.0);
+                let muted = matches!(rest.get(2).copied(), Some("muted") | Some("true") | Some("1"));
                 send_action(Action::PreviewVolume { level, muted });
                 "ok".to_string()
             }
             Some("brightness") => {
-                let level = parts.next().and_then(|v| v.parse::<f32>().ok()).map(|v| v / 100.0).unwrap_or(0.5).clamp(0.0, 1.0);
+                let level = rest.get(1).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 100.0).unwrap_or(0.5).clamp(0.0, 1.0);
                 send_action(Action::PreviewBrightness { level });
                 "ok".to_string()
             }
@@ -675,5 +877,26 @@ fn handle_command(command: &str) -> String {
         },
         "" => "error: empty command".to_string(),
         other => format!("error: unknown command {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_invert_switches_swap_only_the_axes_they_name() {
+        let plain = settings::Tuning::default();
+        for dir in [Dir::Up, Dir::Down, Dir::Left, Dir::Right] {
+            assert_eq!(invert_dir(dir, &plain), dir);
+        }
+        let vertical = settings::Tuning { invert_vertical: true, ..settings::Tuning::default() };
+        assert_eq!(invert_dir(Dir::Up, &vertical), Dir::Down);
+        assert_eq!(invert_dir(Dir::Down, &vertical), Dir::Up);
+        assert_eq!(invert_dir(Dir::Left, &vertical), Dir::Left);
+        assert_eq!(invert_dir(Dir::Right, &vertical), Dir::Right);
+        let both = settings::Tuning { invert_vertical: true, invert_horizontal: true, ..settings::Tuning::default() };
+        assert_eq!(invert_dir(Dir::Left, &both), Dir::Right);
+        assert_eq!(invert_dir(Dir::Up, &both), Dir::Down);
     }
 }

@@ -1,6 +1,6 @@
 //! The HUD: RustyFiles' own compact capsule (220 x 36 logical px, fully rounded), at the bottom centre of the monitor the pointer
-//! is on, drawn with GDI+ into a click-through, never-activated, topmost layered window (per-pixel alpha) at about 60 frames a
-//! second while visible.
+//! is on by default (the launcher can move it to the top or the corners), drawn with GDI+ into a click-through, never-activated,
+//! topmost layered window (per-pixel alpha) at about 60 frames a second while visible.
 //!
 //! It is the HUD the add-on's user liked from RustyFiles' HyperIsland: a round accent-tinted plate with the speaker or the sun,
 //! the 7 px level bar across it, and the percent at the end. A step makes the bar surge from where it is drawn to the new level
@@ -8,43 +8,26 @@
 //! There is deliberately no glow, ring or wash around the symbol on a change: the user asked for that halo to be gone, so the
 //! plate and the capsule keep their rest colours and only the bar and the number move.
 //!
-//! It stands where HyperIsland's own capsule stands (centred, its bottom [`BOTTOM_LIFT`] logical px above the work area's bottom
-//! edge) and keeps itself at the top of the topmost band while shown. Windows announces a laptop panel's brightness change to
-//! RustyFiles and to every HUD add-on alike, so on a brightness step RustyFiles' HyperIsland capsule may come up too; the add-on's
-//! capsule, the same size in the same place and drawn on top, covers it.
-//!
-//! The window never takes focus (`WS_EX_NOACTIVATE`) and never takes a click (`WS_EX_TRANSPARENT`). All drawing happens on the HUD
-//! thread; other threads only send [`HudMsg`].
+//! Colours, material, position and whether the HUD is shown at all come from the resolved [`Ink`] (`look::ink_for`, so the
+//! launcher's theme and material choices and RustyFiles' look.json are applied in one place).
 
-use std::ffi::c_void;
-use std::mem::size_of;
-use std::ptr::null_mut;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetMonitorInfoW, HDC, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, MonitorFromPoint, SelectObject,
-};
-use windows::Win32::Graphics::GdiPlus::{
-    FlushIntentionSync, GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipFlush, GdipGetImageGraphicsContext, GdipGraphicsClear, GdipSetPixelOffsetMode, GdipSetSmoothingMode,
-    GdipSetTextRenderingHint, GpBitmap, GpGraphics, GpImage, PixelOffsetModeHalf, SmoothingModeAntiAlias, TextRenderingHintAntiAlias,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, HWND_TOPMOST, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, ULW_ALPHA,
-    UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, HWND_TOPMOST, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+use crate::canvas::Canvas;
 use crate::gfx::{Gfx, draw_speaker, draw_sun};
-use crate::look::{Col, Ink};
-
-/// GDI+'s `PixelFormat32bppPARGB`: 32-bit premultiplied ARGB, what `UpdateLayeredWindow` with `AC_SRC_ALPHA` wants.
-const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E200B;
+use crate::look::{Col, Ink, Material};
 
 /// How long the level bar takes to reach a new level (it overshoots a little and settles).
 pub const HUD_FILL_MS: f32 = 420.0;
@@ -59,8 +42,8 @@ pub const PILL_H: f32 = 36.0;
 /// How far above the work area's bottom edge the capsule's bottom stands, in logical px: the height of RustyFiles' bottom dock
 /// (about 65) and the 8 px gap HyperIsland leaves above it.
 pub const BOTTOM_LIFT: f32 = 73.0;
-/// Room around the capsule in the layered window for its soft shadow and the plate's glow.
-const PAD: f32 = 12.0;
+/// Room around the capsule in the layered window for its soft shadow.
+pub const PAD: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudKind {
@@ -71,7 +54,7 @@ pub enum HudKind {
 pub enum HudMsg {
     /// A volume or brightness level (0..1) to show. `muted` empties the bar for the volume (the number stays the actual level).
     Show { kind: HudKind, level: f32, muted: bool },
-    /// A new look from `look.json`.
+    /// A new look, material, position or show flag from `look::ink_for` (look.json changed or the launcher was used).
     Look(Arc<Ink>),
 }
 
@@ -108,7 +91,7 @@ fn run(rx: Receiver<HudMsg>, initial: Arc<Ink>) {
     }
     let mut ink = initial;
     let mut state: Option<HudState> = None;
-    let mut surface: Option<Surface> = None;
+    let mut surface: Option<Canvas> = None;
     loop {
         let msg = match state {
             None => match rx.recv() {
@@ -192,51 +175,55 @@ pub fn surge_fill(from: f32, to: f32, ms: f32) -> f32 {
     (from + (to - from) * ease_out_back(t)).clamp(0.0, 1.0)
 }
 
-/// The capsule's layout in logical pixels (before the monitor's DPI scale): RustyFiles' compact capsule proportions (6 px left
-/// padding, a 24 px plate, 10 px gaps, the level bar, the right-aligned percent in a box at least 36 px wide, 14 px right padding).
-struct Layout {
-    s: f32,
-    pad: f32,
-    pill_w: f32,
-    pill_h: f32,
-    radius: f32,
-    plate_d: f32,
-    plate_cx: f32,
-    plate_cy: f32,
-    glyph_k: f32,
-    bar_x: f32,
-    bar_y: f32,
-    bar_w: f32,
-    bar_h: f32,
-    pct_x: f32,
-    pct_y: f32,
-    pct_w: f32,
-    pct_px: f32,
-    canvas_w: i32,
-    canvas_h: i32,
+/// The capsule's layout in logical pixels: RustyFiles' compact capsule proportions (6 px left padding, a 24 px plate, 10 px
+/// gaps, the level bar, the right-aligned percent in a box at least 36 px wide, 14 px right padding). `ox`/`oy` place the
+/// capsule's shadow box anywhere on a drawing surface (0, 0 for the HUD window; the preview card in the launcher).
+pub struct Layout {
+    pub s: f32,
+    pub x0: f32,
+    pub y0: f32,
+    pub pill_w: f32,
+    pub pill_h: f32,
+    pub radius: f32,
+    pub plate_d: f32,
+    pub plate_cx: f32,
+    pub plate_cy: f32,
+    pub glyph_k: f32,
+    pub bar_x: f32,
+    pub bar_y: f32,
+    pub bar_w: f32,
+    pub bar_h: f32,
+    pub pct_x: f32,
+    pub pct_y: f32,
+    pub pct_w: f32,
+    pub pct_px: f32,
+    pub canvas_w: i32,
+    pub canvas_h: i32,
 }
 
 impl Layout {
-    fn new(text_scale: f32, scale: f32) -> Layout {
+    pub fn at(text_scale: f32, scale: f32, ox: f32, oy: f32) -> Layout {
         let ts = text_scale.clamp(0.85, 1.25);
-        let pad = PAD;
         let (pill_w, pill_h) = (PILL_W, PILL_H);
+        let x0 = ox + PAD;
+        let y0 = oy + PAD;
         let plate_d = 24.0;
-        let plate_cx = pad + 6.0 + plate_d / 2.0;
-        let plate_cy = pad + pill_h / 2.0;
+        let plate_cx = x0 + 6.0 + plate_d / 2.0;
+        let plate_cy = y0 + pill_h / 2.0;
         let pct_px = 13.0 * ts;
         // (a wider number box for larger text takes its room from the bar, so the capsule keeps the capsule's width)
         let pct_w = 36.0 * ts.max(1.0);
         let bar_h = 7.0;
         let bar_w = pill_w - 6.0 - plate_d - 10.0 - 10.0 - pct_w - 14.0;
-        let bar_x = pad + 6.0 + plate_d + 10.0;
-        let bar_y = pad + (pill_h - bar_h) / 2.0;
+        let bar_x = x0 + 6.0 + plate_d + 10.0;
+        let bar_y = y0 + (pill_h - bar_h) / 2.0;
         let pct_x = bar_x + bar_w + 10.0;
         // (generic typographic draws from the top of the line; the percent's digits centre on the capsule at this offset)
-        let pct_y = pad + (pill_h - pct_px) / 2.0 - 0.5;
+        let pct_y = y0 + (pill_h - pct_px) / 2.0 - 0.5;
         Layout {
             s: scale,
-            pad,
+            x0,
+            y0,
             pill_w,
             pill_h,
             radius: pill_h / 2.0,
@@ -253,211 +240,58 @@ impl Layout {
             pct_y,
             pct_w,
             pct_px,
-            canvas_w: ((pill_w + 2.0 * pad) * scale).round().max(1.0) as i32,
-            canvas_h: ((pill_h + 2.0 * pad) * scale).round().max(1.0) as i32,
+            canvas_w: ((pill_w + 2.0 * PAD) * scale).round().max(1.0) as i32,
+            canvas_h: ((pill_h + 2.0 * PAD) * scale).round().max(1.0) as i32,
         }
     }
 }
 
-/// The work area of the monitor the pointer is on, and its DPI scale (1.0 at 96 DPI).
-fn cursor_monitor() -> (RECT, f32) {
-    let mut pt = POINT::default();
-    let _ = unsafe { GetCursorPos(&mut pt) };
-    let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    let ok = unsafe { GetMonitorInfoW(hmon, &mut info) }.as_bool();
-    let work = if ok { info.rcWork } else { RECT { left: 0, top: 0, right: 1280, bottom: 720 } };
-    let (mut dx, mut dy) = (96u32, 96u32);
-    let _ = unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) };
-    let scale = if dx >= 48 { dx as f32 / 96.0 } else { 1.0 };
-    (work, scale)
-}
-
-unsafe extern "system" fn hud_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-}
-
-fn create_hud_window() -> HWND {
-    let instance = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
-    let class = w!("RustyTouchpad.Hud");
-    let wc = WNDCLASSW { lpfnWndProc: Some(hud_proc), hInstance: instance.into(), lpszClassName: class, ..Default::default() };
-    unsafe {
-        RegisterClassW(&wc);
-    }
-    let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
-    unsafe { CreateWindowExW(ex, class, w!(""), WS_POPUP, 0, 0, 10, 10, None, None, Some(instance.into()), None) }.unwrap_or_default()
-}
-
-/// The DIB section, its memory DC, and the GDI+ bitmap and graphics that draw straight into its bits.
-struct Surface {
-    w: i32,
-    h: i32,
-    hdc: HDC,
-    hbmp: windows::Win32::Graphics::Gdi::HBITMAP,
-    bitmap: *mut GpBitmap,
-    graphics: *mut GpGraphics,
-}
-
-impl Surface {
-    fn new(w: i32, h: i32) -> Option<Surface> {
-        let mut bmi = BITMAPINFO::default();
-        bmi.bmiHeader = BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h, // top-down
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        };
-        let mut bits: *mut c_void = null_mut();
-        let hbmp = unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
-        if bits.is_null() {
-            unsafe {
-                let _ = DeleteObject(hbmp.into());
-            }
-            return None;
-        }
-        let hdc = unsafe { CreateCompatibleDC(None) };
-        if hdc.0.is_null() {
-            unsafe {
-                let _ = DeleteObject(hbmp.into());
-            }
-            return None;
-        }
-        unsafe {
-            SelectObject(hdc, hbmp.into());
-        }
-        let mut bitmap: *mut GpBitmap = null_mut();
-        let status = unsafe { GdipCreateBitmapFromScan0(w, h, w * 4, PIXEL_FORMAT_32BPP_PARGB, Some(bits as *const u8), &mut bitmap) };
-        if status.0 != 0 || bitmap.is_null() {
-            unsafe {
-                let _ = DeleteDC(hdc);
-                let _ = DeleteObject(hbmp.into());
-            }
-            crate::note!("hud: GdipCreateBitmapFromScan0 failed (status {})", status.0);
-            return None;
-        }
-        let mut graphics: *mut GpGraphics = null_mut();
-        let status = unsafe { GdipGetImageGraphicsContext(bitmap as *mut GpImage, &mut graphics) };
-        if status.0 != 0 || graphics.is_null() {
-            unsafe {
-                let _ = GdipDisposeImage(bitmap as *mut GpImage);
-                let _ = DeleteDC(hdc);
-                let _ = DeleteObject(hbmp.into());
-            }
-            crate::note!("hud: GdipGetImageGraphicsContext failed (status {})", status.0);
-            return None;
-        }
-        unsafe {
-            GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
-            GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
-            GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAlias);
-        }
-        Some(Surface { w, h, hdc, hbmp, bitmap, graphics })
-    }
-}
-
-impl Drop for Surface {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = GdipDeleteGraphics(self.graphics);
-            let _ = GdipDisposeImage(self.bitmap as *mut GpImage);
-            let _ = DeleteObject(self.hbmp.into());
-            let _ = DeleteDC(self.hdc);
-        }
-    }
-}
-
-/// Draws one frame and updates the layered window. True when the capsule has finished fading out (the caller hides the window).
-fn render_frame(hwnd: HWND, st: &mut HudState, ink: &Ink, surface: &mut Option<Surface>) -> bool {
-    let now = Instant::now();
-    let (work, scale) = cursor_monitor();
-    let layout = Layout::new(ink.text_scale, scale);
-    let (w, h) = (layout.canvas_w, layout.canvas_h);
-    if surface.as_ref().is_none_or(|s| s.w != w || s.h != h) {
-        *surface = Surface::new(w, h);
-        if surface.is_none() {
-            return true;
-        }
-    }
-    let surf = match surface.as_mut() {
-        Some(s) => s,
-        None => return true,
-    };
-
-    let appear_ms = now.saturating_duration_since(st.shown_at).as_secs_f32() * 1000.0;
-    let appear = (appear_ms / APPEAR_MS).clamp(0.0, 1.0);
-    let since_ms = now.saturating_duration_since(st.surge_started).as_secs_f32() * 1000.0;
-    let hold_ms = now.saturating_duration_since(st.last_step).as_secs_f32() * 1000.0;
-    let fade = ((hold_ms - HOLD_MS) / FADE_MS).clamp(0.0, 1.0);
-    let fill = surge_fill(st.from, st.to, since_ms);
-    let alpha = ease_out_cubic(appear) * (1.0 - smooth(fade));
-    // (rises into place from a little below, and sinks away again as it fades)
-    let shift = (1.0 - ease_out_cubic(appear)) * 12.0 + smooth(fade) * 5.0;
-    let win_x = work.left + ((work.right - work.left) - w) / 2;
-    let rest_y = work.bottom as f32 - (BOTTOM_LIFT + layout.pad + layout.pill_h) * scale;
-    let win_y = (rest_y + shift * scale).round() as i32;
-
-    if !st.window_shown {
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-        st.window_shown = true;
-    }
-
-    draw_frame(surf, &layout, ink, st, fill);
-
-    let blend = BLENDFUNCTION {
-        BlendOp: AC_SRC_OVER as u8,
-        BlendFlags: 0,
-        SourceConstantAlpha: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-        AlphaFormat: AC_SRC_ALPHA as u8,
-    };
-    let dst = POINT { x: win_x, y: win_y };
-    let size = SIZE { cx: w, cy: h };
-    let src = POINT { x: 0, y: 0 };
-    // (topmost again on every frame: the capsule stays above RustyFiles' HyperIsland when both show a brightness change)
-    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), win_x, win_y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
-    let _ = unsafe { UpdateLayeredWindow(hwnd, None, Some(&dst), Some(&size), Some(surf.hdc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA) };
-
-    hold_ms >= HOLD_MS + FADE_MS
-}
-
-fn draw_frame(surf: &Surface, l: &Layout, ink: &Ink, st: &HudState, fill: f32) {
-    unsafe {
-        let _ = GdipGraphicsClear(surf.graphics, 0x00000000);
-    }
-    let g = Gfx::new(surf.graphics, l.s);
-    let (pad, pw, ph, r) = (l.pad, l.pill_w, l.pill_h, l.radius);
+/// Draws one whole capsule (shadow, surface, plate, bar, percent) at the layout's place on `g`, as a static picture of a level
+/// (`fill` = the bar's fill, `value` = the percent shown, `muted` empties the volume's bar). Used by the HUD window and by the
+/// launcher's live preview.
+pub fn draw_capsule(g: &Gfx, l: &Layout, ink: &Ink, kind: HudKind, value: f32, muted: bool, fill: f32) {
+    let (x0, y0, pw, ph, r) = (l.x0, l.y0, l.pill_w, l.pill_h, l.radius);
 
     // 1. Soft shadow behind the capsule: rounded rectangles, widest and faintest outermost.
     let shadow = if ink.dark { 1.0 } else { 0.55 };
     for (inflate, a) in [(8.0, 0.030), (6.0, 0.045), (4.0, 0.060), (2.4, 0.080), (1.1, 0.100)] {
-        g.fill_round(pad - inflate, pad + 2.5 + inflate * 0.22, pw + 2.0 * inflate, ph + 2.0 * inflate, r + inflate, Col::BLACK.scale_a(a * shadow));
+        g.fill_round(x0 - inflate, y0 + 2.5 + inflate * 0.22, pw + 2.0 * inflate, ph + 2.0 * inflate, r + inflate, Col::BLACK.scale_a(a * shadow));
     }
 
-    // 2. The capsule surface: the system theme's neutral dark or light, with a soft top-to-bottom gradient.
-    g.fill_round_grad_v(pad, pad, pw, ph, r, ink.surface_top, ink.surface_bottom);
+    // 2. The capsule surface (the card colour at an opacity set by the material: solid, or letting what is behind show through).
+    g.fill_round_grad_v(x0, y0, pw, ph, r, ink.surface_top, ink.surface_bottom);
 
-    // 3. Sheen on top and a quiet border.
-    let sheen = if ink.dark { Col::WHITE.scale_a(0.07) } else { Col::WHITE.scale_a(0.55) };
-    g.stroke_round(pad + 0.6, pad + 0.6, pw - 1.2, ph - 1.2, r - 0.6, 1.0, sheen);
-    g.stroke_round(pad + 0.5, pad + 0.5, pw - 1.0, ph - 1.0, r - 0.5, 1.0, ink.border);
+    // 3. Sheen on top, a quiet border, and a second inner line on the glass materials.
+    let base_sheen = if ink.dark { 0.07 } else { 0.55 };
+    let sheen_k = match ink.material {
+        Material::Solid => 1.0,
+        Material::Mica => 1.3,
+        Material::Acrylic => 1.8,
+        Material::Glass => 2.2,
+        Material::HyperGlass => 2.8,
+    };
+    g.stroke_round(x0 + 0.6, y0 + 0.6, pw - 1.2, ph - 1.2, r - 0.6, 1.0, Col::WHITE.scale_a(base_sheen * sheen_k));
+    g.stroke_round(x0 + 0.5, y0 + 0.5, pw - 1.0, ph - 1.0, r - 0.5, 1.0, ink.border);
+    if matches!(ink.material, Material::Acrylic | Material::Glass | Material::HyperGlass) {
+        let inner = if ink.dark { 0.07 } else { 0.30 };
+        g.stroke_round(x0 + 1.8, y0 + 1.8, pw - 3.6, ph - 3.6, r - 1.8, 1.0, Col::WHITE.scale_a(inner));
+    }
 
     // 4. The symbol plate: a round accent-tinted disc with the speaker or the sun in the accent colour. Nothing glows around
     //    it while the level changes (the user asked for the halo to be gone); only the bar and the number move.
     let pr = l.plate_d / 2.0;
     g.fill_circle(l.plate_cx, l.plate_cy, pr, ink.accent.a(0.22));
-    match st.kind {
-        HudKind::Brightness => draw_sun(&g, l.plate_cx, l.plate_cy, l.glyph_k, ink.accent),
+    match kind {
+        HudKind::Brightness => draw_sun(g, l.plate_cx, l.plate_cy, l.glyph_k, ink.accent),
         HudKind::Volume => {
-            let waves = if st.muted || st.value <= 0.0 {
+            let waves = if muted || value <= 0.0 {
                 0
-            } else if st.value >= 0.5 {
+            } else if value >= 0.5 {
                 2
             } else {
                 1
             };
-            draw_speaker(&g, l.plate_cx, l.plate_cy, l.glyph_k, waves, st.muted, ink.accent);
+            draw_speaker(g, l.plate_cx, l.plate_cy, l.glyph_k, waves, muted, ink.accent);
         }
     }
 
@@ -481,12 +315,106 @@ fn draw_frame(surf: &Surface, l: &Layout, ink: &Ink, st: &HudState, fill: f32) {
     }
 
     // 6. The percent, right-aligned at the capsule's end.
-    let pct = format!("{}%", (st.value * 100.0).round().clamp(0.0, 100.0) as i32);
+    let pct = format!("{}%", (value * 100.0).round().clamp(0.0, 100.0) as i32);
     g.text(&pct, &ink.font, l.pct_x, l.pct_y, l.pct_w, l.pct_px * 1.6, l.pct_px, true, ink.text, true);
+}
 
+/// Draws a static preview capsule with its shadow box's top-left corner at logical `(ox, oy)` on `g` (whose scale is the
+/// surface's DPI scale). The launcher uses it to show the chosen theme and material live.
+pub fn draw_preview(g: &Gfx, ox: f32, oy: f32, ink: &Ink, kind: HudKind, value: f32, muted: bool) {
+    let l = Layout::at(ink.text_scale, 1.0, ox, oy);
+    let fill = if kind == HudKind::Volume && muted { 0.0 } else { value.clamp(0.0, 1.0) };
+    draw_capsule(g, &l, ink, kind, value.clamp(0.0, 1.0), muted, fill);
+}
+
+/// The work area of the monitor the pointer is on, and its DPI scale (1.0 at 96 DPI).
+pub(crate) fn cursor_monitor() -> (RECT, f32) {
+    let mut pt = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut pt) };
+    let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let ok = unsafe { GetMonitorInfoW(hmon, &mut info) }.as_bool();
+    let work = if ok { info.rcWork } else { RECT { left: 0, top: 0, right: 1280, bottom: 720 } };
+    let (mut dx, mut dy) = (96u32, 96u32);
+    let _ = unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) };
+    let scale = if dx >= 48 { dx as f32 / 96.0 } else { 1.0 };
+    (work, scale)
+}
+
+unsafe extern "system" fn hud_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+fn create_hud_window() -> HWND {
+    let instance = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
+    let class = w!("RustyTouchpad.Hud");
+    let wc = WNDCLASSW { lpfnWndProc: Some(hud_proc), hInstance: instance.into(), lpszClassName: class, ..Default::default() };
     unsafe {
-        let _ = GdipFlush(surf.graphics, FlushIntentionSync);
+        RegisterClassW(&wc);
     }
+    let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+    unsafe { CreateWindowExW(ex, class, w!(""), WS_POPUP, 0, 0, 10, 10, None, None, Some(instance.into()), None) }.unwrap_or_default()
+}
+
+/// Draws one frame and updates the layered window. True when the capsule has finished fading out (or is hidden): the caller
+/// hides the window and drops the state.
+fn render_frame(hwnd: HWND, st: &mut HudState, ink: &Ink, surface: &mut Option<Canvas>) -> bool {
+    if !ink.show {
+        if st.window_shown {
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            st.window_shown = false;
+        }
+        return true;
+    }
+    let now = Instant::now();
+    let (work, scale) = cursor_monitor();
+    let layout = Layout::at(ink.text_scale, scale, 0.0, 0.0);
+    let (w, h) = (layout.canvas_w, layout.canvas_h);
+    if surface.as_ref().is_none_or(|s| s.w != w || s.h != h) {
+        *surface = Canvas::new(w, h);
+        if surface.is_none() {
+            return true;
+        }
+    }
+    let surf = match surface.as_mut() {
+        Some(s) => s,
+        None => return true,
+    };
+
+    let appear_ms = now.saturating_duration_since(st.shown_at).as_secs_f32() * 1000.0;
+    let appear = (appear_ms / APPEAR_MS).clamp(0.0, 1.0);
+    let since_ms = now.saturating_duration_since(st.surge_started).as_secs_f32() * 1000.0;
+    let hold_ms = now.saturating_duration_since(st.last_step).as_secs_f32() * 1000.0;
+    let fade = ((hold_ms - HOLD_MS) / FADE_MS).clamp(0.0, 1.0);
+    let fill = surge_fill(st.from, st.to, since_ms);
+    let alpha = ease_out_cubic(appear) * (1.0 - smooth(fade));
+
+    // Where the capsule stands: bottom centre (above the dock) or a top corner / the top centre, as the launcher chose.
+    // It rises into place from just inside the screen and drifts outward as it fades.
+    let centre_x = work.left + ((work.right - work.left) - w) / 2;
+    let top_y = work.top as f32 + (12.0 - PAD) * scale;
+    let (win_x, rest_y, slide_dir) = match ink.position.as_str() {
+        "top" => (centre_x, top_y, -1.0),
+        "top_right" => ((work.right as f32 - (PAD + PILL_W + 16.0) * scale).round() as i32, top_y, -1.0),
+        "top_left" => ((work.left as f32 + (8.0 - PAD) * scale).round() as i32, top_y, -1.0),
+        _ => (centre_x, work.bottom as f32 - (BOTTOM_LIFT + PAD + PILL_H) * scale, 1.0),
+    };
+    let shift = ((1.0 - ease_out_cubic(appear)) * 12.0 + smooth(fade) * 5.0) * slide_dir;
+    let win_y = (rest_y + shift * scale).round() as i32;
+
+    if !st.window_shown {
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        st.window_shown = true;
+    }
+    surf.clear();
+    let g = Gfx::new(surf.graphics, layout.s);
+    draw_capsule(&g, &layout, ink, st.kind, st.value, st.muted, fill);
+    surf.flush();
+    // (topmost again on every frame: the capsule stays above RustyFiles' HyperIsland when both show a brightness change)
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), win_x, win_y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+    surf.present(hwnd, win_x, win_y, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
+
+    hold_ms >= HOLD_MS + FADE_MS
 }
 
 #[cfg(test)]
@@ -545,13 +473,15 @@ mod tests {
 
     #[test]
     fn the_layout_is_rustyfiles_compact_capsule_and_keeps_its_parts_inside() {
-        let normal = Layout::new(1.0, 1.0);
+        let normal = Layout::at(1.0, 1.0, 0.0, 0.0);
         assert_eq!(normal.pill_w, PILL_W);
         assert_eq!(normal.pill_h, PILL_H);
         assert_eq!(normal.radius, PILL_H / 2.0);
+        assert_eq!(normal.x0, PAD);
+        assert_eq!(normal.y0, PAD);
         assert_eq!(normal.canvas_w, (PILL_W + 2.0 * PAD) as i32);
         assert_eq!(normal.canvas_h, (PILL_H + 2.0 * PAD) as i32);
-        let large = Layout::new(1.25, 1.0);
+        let large = Layout::at(1.25, 1.0, 0.0, 0.0);
         assert!(large.pct_w > normal.pct_w);
         assert!(large.bar_w < normal.bar_w, "the wider number box takes its room from the bar; the capsule stays 220 wide");
         assert_eq!(large.pill_w, normal.pill_w);
@@ -559,13 +489,14 @@ mod tests {
         // (the plate, the bar and the number sit in a row inside the capsule)
         assert!(normal.bar_x > normal.plate_cx + normal.plate_d / 2.0);
         assert!((normal.bar_x + normal.bar_w + 10.0 - normal.pct_x).abs() < 0.01);
-        assert!(normal.pct_x + normal.pct_w < normal.pad + normal.pill_w);
-        assert!(normal.bar_y + normal.bar_h < normal.pad + normal.pill_h);
-        // (the plate's ring, up to 5.5 px beyond its edge, stays inside the capsule's height)
-        assert!(normal.plate_cy - (normal.plate_d / 2.0 + 5.5) >= normal.pad - 0.01);
-        // (two thirds of the height of the plate's plate: the capsule's bottom lift keeps it above RustyFiles' dock)
-        assert!(BOTTOM_LIFT >= 60.0 && BOTTOM_LIFT < 120.0);
-        let scaled = Layout::new(1.0, 1.25);
+        assert!(normal.pct_x + normal.pct_w < normal.x0 + normal.pill_w);
+        assert!(normal.bar_y + normal.bar_h < normal.y0 + normal.pill_h);
+        // (the shadow box can be placed anywhere, e.g. inside the launcher's preview card)
+        let moved = Layout::at(1.0, 1.0, 40.0, 70.0);
+        assert_eq!(moved.x0, normal.x0 + 40.0);
+        assert_eq!(moved.plate_cx, normal.plate_cx + 40.0);
+        assert_eq!(moved.bar_y, normal.bar_y + 70.0);
+        let scaled = Layout::at(1.0, 1.25, 0.0, 0.0);
         assert_eq!(scaled.canvas_w, (normal.canvas_w as f32 * 1.25).round() as i32);
         assert_eq!(scaled.canvas_h, (normal.canvas_h as f32 * 1.25).round() as i32);
     }
