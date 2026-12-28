@@ -10,6 +10,7 @@ jobs:
   upload:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Download the 0.4.0 zips from the release and check their hashes
         run: |
           set -euo pipefail
@@ -19,117 +20,22 @@ jobs:
           sha256sum dist/*.zip
           echo "27f667f3a70d6f07130a0b37d80ce03f9a7bd0b2b49464e9953bdd200d6ca219  dist/rustytouchpad-0.4.0-x64.zip" | sha256sum -c -
           echo "f8b16625691a1368162d32e913aaf881dea697d73b7e0bfaedea98328e350319  dist/rustytouchpad-0.4.0-arm64.zip" | sha256sum -c -
-      - name: Upload to VirusTotal (web endpoint)
+      - name: Install Playwright and xvfb
         run: |
-          set -uo pipefail
-          : > vt-direct.txt
-          for f in dist/rustytouchpad-0.4.0-x64.zip dist/rustytouchpad-0.4.0-arm64.zip; do
-            name=$(basename "$f")
-            sha=$(sha256sum "$f" | cut -d' ' -f1)
-            resp="resp-$name.json"
-            code=$(curl -sS --max-time 180 -o "$resp" -w '%{http_code}' -X POST 'https://www.virustotal.com/ui/files' \
-              -H 'Accept: application/json' \
-              -H 'X-Tool: vt-ui-main' \
-              -H 'Origin: https://www.virustotal.com' \
-              -H 'Referer: https://www.virustotal.com/gui/home/upload' \
-              -A 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' \
-              -F "file=@$f;type=application/zip") || code="curl-error"
-            echo "== $name sha256=$sha http=$code"
-            head -c 1500 "$resp" 2>/dev/null || true
-            echo
-            id=$(python3 - "$resp" <<'PY'
-          import json, sys
-          try:
-              d = json.load(open(sys.argv[1]))
-              print(d.get("data", {}).get("id", "") or "")
-          except Exception:
-              print("")
-          PY
-          )
-            if [ -n "$id" ] && { [ "$code" = "200" ] || [ "$code" = "201" ]; }; then
-              echo "OK $name $sha $id" >> vt-direct.txt
-            fi
-          done
-          echo "--- direct results ---"
-          cat vt-direct.txt || true
-      - name: Upload to VirusTotal (browser fallback)
-        if: ${{ always() }}
-        run: |
-          ok=$(grep -c '^OK ' vt-direct.txt 2>/dev/null || true)
-          echo "direct OK count: $ok"
-          if [ "$ok" = "2" ]; then
-            echo "both files accepted by the web endpoint; skipping the browser"
-            exit 0
-          fi
           python3 -m pip install --quiet playwright
           python3 -m playwright install --with-deps chromium
-          python3 - <<'PY'
-          import glob, hashlib, os, re, time
-          from playwright.sync_api import sync_playwright
-
-          def sha(path):
-              h = hashlib.sha256()
-              with open(path, "rb") as f:
-                  for b in iter(lambda: f.read(1 << 20), b""):
-                      h.update(b)
-              return h.hexdigest()
-
-          files = sorted(glob.glob("dist/rustytouchpad-0.4.0-*.zip"))
-          with sync_playwright() as p:
-              browser = p.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled", "--no-sandbox"])
-              ctx = browser.new_context(locale="en-US", viewport={"width": 1366, "height": 900},
-                  user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-              page = ctx.new_page()
-              page.on("response", lambda r: print("  RESP", r.status, r.url[:160]) if ("/ui/files" in r.url or "/ui/analyses" in r.url) else None)
-              for path in files:
-                  name = os.path.basename(path)
-                  digest = sha(path)
-                  print("=== uploading", name, digest, flush=True)
-                  try:
-                      page.goto("https://www.virustotal.com/gui/home/upload", wait_until="domcontentloaded", timeout=120000)
-                      page.wait_for_timeout(6000)
-                      print("open url:", page.url, "title:", page.title(), flush=True)
-                      for label in ["Accept all", "Accept All", "I accept", "Got it", "Allow all"]:
-                          try:
-                              btn = page.get_by_role("button", name=re.compile(label, re.I))
-                              if btn.count() > 0 and btn.first.is_visible():
-                                  btn.first.click(timeout=3000)
-                                  page.wait_for_timeout(1000)
-                                  break
-                          except Exception:
-                              pass
-                      inp = page.locator("input[type=file]")
-                      print("file inputs:", inp.count(), flush=True)
-                      inp.first.set_input_files(path, timeout=30000)
-                      deadline = time.time() + 200
-                      seen = set()
-                      while time.time() < deadline:
-                          page.wait_for_timeout(2000)
-                          u = page.url
-                          if u not in seen:
-                              seen.add(u)
-                              print("  url:", u, flush=True)
-                          if "/gui/file/" in u or "/gui/analysis/" in u:
-                              break
-                          try:
-                              txt = page.locator("body").inner_text(timeout=2000)
-                              if "captcha" in txt.lower() or "verify you are human" in txt.lower():
-                                  print("  captcha text seen", txt[:300].replace("\n", " | "), flush=True)
-                          except Exception:
-                              pass
-                      page.wait_for_timeout(10000)
-                      print("final url:", page.url, flush=True)
-                      print("title:", page.title(), flush=True)
-                      try:
-                          print("body:", page.locator("body").inner_text(timeout=5000)[:700].replace("\n", " | "), flush=True)
-                      except Exception as e:
-                          print("body err", e, flush=True)
-                      page.screenshot(path=f"vt-{name}.png", full_page=True)
-                  except Exception as e:
-                      print("ERROR", name, repr(e), flush=True)
-                      try:
-                          page.screenshot(path=f"vt-{name}-error.png", full_page=True)
-                      except Exception:
-                          pass
-              browser.close()
-          PY
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+      - name: Upload to VirusTotal in a real browser
+        run: |
+          xvfb-run -a -s "-screen 0 1366x900x24" python3 -u .github/scripts/vt_upload.py 2>&1 | tee vt-browser.log
+      - name: Save debug files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vt-debug
+          path: |
+            vt-*.png
+            vt-*.html
+            vt-browser.log
+          if-no-files-found: ignore
