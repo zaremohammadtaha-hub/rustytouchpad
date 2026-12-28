@@ -1,9 +1,9 @@
 //! The add-on's own settings, in `%APPDATA%\rustytouchpad\settings.json` (outside the add-on folder, which every update replaces).
 //!
 //! What the launcher edits lives here: which action every gesture runs, the tuning of the recognisers (distances, times, step
-//! size, inverted axes, unmute), and the HUD's theme, material, position, whether it is shown and whether a brightness change of
-//! the built-in panel is left to RustyFiles' own capsule. The file is a readable JSON document; a file from an older version
-//! (only `enabled`, or without the newest slots and switches) loads with defaults for everything new.
+//! size, inverted axes, unmute), and the HUD's theme, material, position and whether it is shown. The file is a readable JSON
+//! document; a file from an older version (only `enabled`, without the newest slots, or with keys a later version dropped, such
+//! as `hud.one_capsule` from 0.3.0) loads with defaults for everything new and drops what is no longer used.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -286,7 +286,6 @@ pub fn parse(text: &str) -> Settings {
             material: if crate::look::HUD_MATERIALS.iter().any(|m| m.0 == material) { material } else { d.material },
             position: if crate::look::HUD_POSITIONS.iter().any(|p| p.0 == position) { position } else { d.position },
             show: as_bool(h.get("show"), d.show),
-            one_capsule: as_bool(h.get("one_capsule"), d.one_capsule),
         };
     }
     s
@@ -298,7 +297,7 @@ pub fn to_json(s: &Settings) -> String {
         gestures.insert(slot.key().to_string(), serde_json::Value::String(s.gestures.get(slot).to_string()));
     }
     let v = serde_json::json!({
-        "version": 3,
+        "version": 4,
         "enabled": s.enabled,
         "gestures": gestures,
         "tuning": {
@@ -317,7 +316,6 @@ pub fn to_json(s: &Settings) -> String {
             "material": s.hud.material,
             "position": s.hud.position,
             "show": s.hud.show,
-            "one_capsule": s.hud.one_capsule,
         },
     });
     format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string()))
@@ -396,7 +394,6 @@ mod tests {
         assert_eq!(s.tuning.double_tap_ms, 360);
         assert!(s.tuning.unmute_on_volume_up);
         assert_eq!(s.hud, HudSettings::default());
-        assert!(s.hud.one_capsule);
         assert_eq!(GestureSlot::ALL.len(), 18);
         assert!(GestureSlot::ALL.iter().enumerate().all(|(i, s)| s.index() == i));
         assert!(GestureSlot::ALL.iter().all(|s| GestureSlot::from_key(s.key()) == Some(*s)));
@@ -425,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_2_file_from_before_the_new_slots_keeps_the_new_ones_at_none_and_one_capsule_on() {
+    fn a_version_2_file_from_before_the_new_slots_keeps_the_new_ones_at_none() {
         let s = parse(r#"{"version":2,"gestures":{"tap2":"next_track","four_up":"none"},"hud":{"theme":"dark","show":true}}"#);
         assert_eq!(s.gestures.get(GestureSlot::Tap2), "next_track");
         assert_eq!(s.gestures.get(GestureSlot::FourUp), "none");
@@ -434,7 +431,22 @@ mod tests {
         assert_eq!(s.gestures.get(GestureSlot::Tap4Double), "none");
         assert_eq!(s.gestures.get(GestureSlot::FourRight), "brightness_up", "the untouched old slots keep their defaults");
         assert_eq!(s.hud.theme, "dark");
-        assert!(s.hud.one_capsule, "one capsule is on unless the file says otherwise");
+    }
+
+    #[test]
+    fn a_version_3_file_with_the_dropped_one_capsule_switch_loads_and_saves_without_it() {
+        // (0.3.0 left built-in panel brightness to RustyFiles' own capsule when `hud.one_capsule` was on; from 0.4.0 the add-on
+        // always shows its own capsule and hides RustyFiles' for the moment, so the switch is gone, whatever the old file says.)
+        for one_capsule in ["true", "false"] {
+            let text = format!(r#"{{"version":3,"enabled":false,"hud":{{"theme":"light","material":"solid","position":"top","show":false,"one_capsule":{one_capsule}}}}}"#);
+            let s = parse(&text);
+            assert!(!s.enabled);
+            assert_eq!(s.hud, HudSettings { theme: "light".into(), material: "solid".into(), position: "top".into(), show: false });
+            let saved = to_json(&s);
+            assert!(!saved.contains("one_capsule"), "the dropped switch is not written back: {saved}");
+            assert!(saved.contains("\"version\": 4"));
+            assert_eq!(parse(&saved), s);
+        }
     }
 
     #[test]
@@ -459,7 +471,7 @@ mod tests {
         s.tuning.invert_vertical = true;
         s.tuning.invert_horizontal = true;
         s.tuning.unmute_on_volume_up = false;
-        s.hud = HudSettings { theme: "dark".into(), material: "hyperglass".into(), position: "top_right".into(), show: false, one_capsule: false };
+        s.hud = HudSettings { theme: "dark".into(), material: "hyperglass".into(), position: "top_right".into(), show: false };
         let back = parse(&to_json(&s));
         assert_eq!(back, s);
     }
@@ -481,7 +493,5 @@ mod tests {
         assert_eq!(s.hud.material, "auto");
         assert_eq!(s.hud.position, "bottom");
         assert!(!s.hud.show);
-        assert!(s.hud.one_capsule);
-        assert!(!parse(r#"{"hud":{"one_capsule":false}}"#).hud.one_capsule);
     }
 }

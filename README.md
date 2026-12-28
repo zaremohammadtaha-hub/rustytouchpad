@@ -33,12 +33,12 @@ pinches, five fingers and every other pad gesture are left alone. Set Windows' o
 
 RustyFiles add-ons are plain programs in their own folder. The package is one zip with `rustytouchpad.exe` at the top; it
 unpacks into `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\<version>\` with `installed.json`
-(`{"version":"0.3.0","exe":"rustytouchpad.exe"}`) beside it and a `current` junction that survives updates.
+(`{"version":"0.4.0","exe":"rustytouchpad.exe"}`) beside it and a `current` junction that survives updates.
 
 - **From RustyFiles:** once an entry is in the add-on list (see [Publishing](#publishing)), open **Settings › Add-ons**, press
   **Install** on RustyTouchpad, then **Open** (or leave it to start with Windows, below).
-- **By hand for your own PC:** unpack the zip into `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\0.3.0\`, write the
-  `installed.json` above, point a `current` junction at `0.3.0`, and start
+- **By hand for your own PC:** unpack the zip into `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\0.4.0\`, write the
+  `installed.json` above, point a `current` junction at `0.4.0`, and start
   `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\current\rustytouchpad.exe`.
 - When RustyFiles starts an add-on it passes `--theme <system|light|dark|black> --lang <code>` and sets `RUSTYFILES_LOOK` to
   `look.json`. The add-on follows that file (see [Following look.json](#following-lookjson)). Started any other way (a shortcut,
@@ -123,15 +123,11 @@ direction without remapping every direction), and **Unmute when the volume goes 
 
 ### General
 
-**Gestures enabled**, **Start with Windows**, **One capsule for brightness** (on by default, see
-[Brightness changes are heard by everyone](#limitations)), **Reset gestures to defaults**, **Reset all settings**, and the
-add-on's version, repository link, where its settings live and what uninstall removes.
+**Gestures enabled**, **Start with Windows**, **Reset gestures to defaults**, **Reset all settings**, and the add-on's
+version, repository link, where its settings live and what uninstall removes.
 
-With **One capsule for brightness** on, a brightness step of the laptop's built-in panel is left to RustyFiles' own HyperIsland
-capsule whenever RustyFiles is the shell and HyperIsland is on (`dock_hyperisland = true`, `desktop_only = false` in
-`%APPDATA%\rustyfiles\settings.toml`), so only one capsule rises instead of two in the same spot. The add-on's capsule still
-shows for DDC/CI monitors (which send Windows no notification), when RustyFiles is not the shell (Explorer is), or when
-HyperIsland is off. Turning the switch off brings back the add-on's own brightness capsule on top of RustyFiles'.
+Brightness steps always show the add-on's own capsule, the very same one as volume (see
+[Follows look.json](#following-lookjson) and [Limitations](#limitations)).
 
 ### Commands
 
@@ -140,7 +136,7 @@ A second start asks the running copy for the launcher (`--launcher` / `--setting
 
 | Command | Effect |
 |---|---|
-| `ping`, `status` | `pong`; `enabled=1 startup=1 hud_theme=auto hud_material=auto hud_position=bottom version=0.3.0` |
+| `ping`, `status` | `pong`; `enabled=1 startup=1 hud_theme=auto hud_material=auto hud_position=bottom version=0.4.0` |
 | `launcher`, `settings` | Opens the launcher |
 | `activate` | Shows the current volume in the HUD |
 | `enable`, `disable`, `toggle` | Turns the gestures on or off (saved in the add-on's settings) |
@@ -182,21 +178,30 @@ have its own settings that override these"); with the defaults (`RustyFiles` and
 > example **glacier** or **paper** in Settings › Appearance) changes the HUD with it, and the launcher's `Windows`, `Light`,
 > `Dark`, `Black` themes and material choices can override it too.
 
-The HUD is the same compact capsule RustyFiles' HyperIsland draws for volume and brightness (220 × 36 logical px, fully rounded,
-at the bottom centre above the dock, on the monitor the pointer is on): a round accent-tinted plate with the speaker or the sun,
-the 7 px level bar across it and the percent at the end, right-aligned; when muted the speaker has a cross and the bar is empty
-while the percent still shows the volume. It is a layered, click-through, never-activated window (it takes no focus and no
-click). It rises into place, its bar glides to the new level with a small overshoot and sinks away shortly after the last step.
-There is deliberately no glow, ring or halo around the symbol or the capsule when the level changes. While shown the capsule
-keeps itself at the top of the topmost band. On a change of the built-in panel's brightness RustyFiles' own HyperIsland capsule
-comes up in the same spot too; the add-on's **One capsule for brightness** switch decides between leaving that capsule to
-RustyFiles (on by default: the add-on draws nothing for that step) and drawing its own over it (off).
+The HUD is a compact capsule in the proportions of RustyFiles' HyperIsland capsule (220 × 36 logical px, fully rounded, at
+the bottom centre above the dock, on the monitor the pointer is on), drawn in the add-on's own look: a round accent-tinted
+plate with the speaker or the sun, the 7 px level bar across it and the percent at the end, right-aligned; when muted the
+speaker has a cross and the bar is empty while the percent still shows the volume. **Volume and brightness show the same
+capsule**, the sun only replacing the speaker. It is a layered, click-through, never-activated window (it takes no focus and
+no click). It rises into place, its bar glides to the new level with a small overshoot and sinks away shortly after the last
+step. There is deliberately no glow, ring or halo around the symbol or the capsule when the level changes. While shown the
+capsule keeps itself at the top of the topmost band.
+
+When a brightness step of the laptop's built-in panel makes RustyFiles raise its own HyperIsland brightness capsule in the
+same spot (RustyFiles is the shell and HyperIsland is on), the add-on puts that one window away for the moment
+(`ShowWindow(SW_HIDE)` on HyperIsland's own window, for about two and a half seconds after the last step), so the add-on's
+volume-style capsule is the only one seen and brightness looks exactly like volume. RustyFiles' HyperIsland window is a
+single window shared by all its activities; the add-on hides it only while its window region is the compact capsule or not laid
+out yet, and RustyFiles shows it normally again on its next activity (a later brightness step, volume or track changed from
+its dock, and so on), hidden again if that is another brightness capsule.
 
 ## What it touches outside its own folder
 
 - `%APPDATA%\rustytouchpad\settings.json` — the add-on's own settings (all eighteen gesture slots, tuning, HUD
-  theme/material/position/show, one capsule) and whether gestures are enabled. It also reads RustyFiles'
+  theme/material/position/show) and whether gestures are enabled. It also reads RustyFiles'
   `%APPDATA%\rustyfiles\settings.toml` (read-only, only when a brightness step happens) to see whether HyperIsland is on.
+- RustyFiles' HyperIsland window — while a built-in panel brightness step is being shown and RustyFiles would raise its own
+  brightness capsule, the add-on hides that window for a couple of seconds (see above); nothing is changed on disk.
 - `%LOCALAPPDATA%\rustytouchpad\rustytouchpad.log` — a small log, cut back when it passes 512 KB.
 - `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\RustyTouchpad` — only if you turn **Start with Windows** on.
 
@@ -210,14 +215,16 @@ ends anything left and deletes the add-on folder.
   three-finger gesture inside one Show Desktop cycle does not restore the windows the other one minimized. The add-on never
   minimizes RustyFiles' own desktop, dock or tray windows, nor tool windows such as other add-ons' HUDs.
 - **Brightness changes are heard by everyone.** Windows announces a built-in panel's brightness change to every listener, and
-  RustyFiles shows its own HyperIsland capsule for it when RustyFiles is the shell (or owns the shell through Windows'
-  `ShellAppRuntime.exe`) and HyperIsland is on. With **One capsule for brightness** on (the default) the add-on leaves a
-  built-in panel's brightness step to RustyFiles' capsule, so one capsule shows instead of two in the same spot; with the switch
-  off, the add-on's own capsule shows too and stays above RustyFiles' (if the dock is moved, resized or not at the bottom, the
-  fixed 73 px lift no longer lines up exactly). A DDC/CI monitor's brightness change sends Windows no notification, so the
-  add-on's capsule always shows there. HUD add-ons such as RustyIsland may show their own display as well (its is at the top),
-  and with the switch off RustyFiles' and the add-on's capsules both rise on a panel step. Volume changes made through Core
-  Audio from outside RustyFiles do not trigger RustyFiles' volume HUD.
+  RustyFiles raises its own HyperIsland brightness capsule for it when RustyFiles is the shell (or owns the shell through
+  Windows' `ShellAppRuntime.exe`) and HyperIsland is on (`dock_hyperisland = true`, `desktop_only = false` in
+  `%APPDATA%\rustyfiles\settings.toml`). Its capsule looks nothing like the add-on's volume capsule, so the add-on always
+  shows its own capsule (the same one as volume) and hides RustyFiles' HyperIsland window for about 2.4 s after the last step.
+  This hides that window directly instead of asking RustyFiles, so a future RustyFiles build with another HyperIsland window
+  (class, style, frame size or capsule shape) would no longer be matched: the add-on's capsule would then rise together with
+  RustyFiles' again, and the add-on's log (and the class, style, frame and region thresholds in `src/rustyfiles.rs`) is where
+  to adjust. A DDC/CI monitor's brightness change sends Windows no notification, so nothing else comes up for it. HUD add-ons
+  such as RustyIsland may show their own display as well (its is at the top). Volume changes made through Core Audio from
+  outside RustyFiles do not trigger RustyFiles' volume HUD.
 - **Three fingers up needs the desktop in front.** While an application window is in front the gesture does nothing. If the
   add-on's own Show Desktop is what put the windows away, it brings them all back as before; when the desktop was reached some
   other way (RustyFiles' Win+D, minimized windows), it restores and activates the last normal application window it saw in
@@ -252,7 +259,7 @@ zip's SHA-256 and size pinned in the entry, and a pull request to `gelenmedya/ru
 {
   "id": "rustytouchpad",
   "name": "RustyTouchpad",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "license": "MIT",
   "by": "community",
   "author": "zaremohammadtaha-hub",
@@ -260,26 +267,26 @@ zip's SHA-256 and size pinned in the entry, and a pull request to `gelenmedya/ru
   "source": "https://github.com/zaremohammadtaha-hub/rustytouchpad",
   "files": {
     "x64": {
-      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.3.0/rustytouchpad-0.3.0-x64.zip",
-      "sha256": "195551ed8dbb2da8bdf71bce21127d2680cb8f2e53f1451a1fe9441d63645907",
-      "size": 354563
+      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.4.0/rustytouchpad-0.4.0-x64.zip",
+      "sha256": "PENDING",
+      "size": 0
     },
     "arm64": {
-      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.3.0/rustytouchpad-0.3.0-arm64.zip",
-      "sha256": "b1017d60fdcf0aed0b0c46142967e4a8d58ad25d4d92dbec32b460a5b1cf7296",
-      "size": 335472
+      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.4.0/rustytouchpad-0.4.0-arm64.zip",
+      "sha256": "PENDING",
+      "size": 0
     }
   },
   "uninstall": "--uninstall",
-  "icon": "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.3.0/assets/rustytouchpad-256.png",
+  "icon": "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/rustytouchpad-256.png",
   "summary": "Touchpad gestures for rustyfiles: a launcher to customise every swipe and tap of two, three and four fingers, smooth volume and brightness, HUD themes and materials",
-  "description": "Touchpad gestures read straight from the precision touchpad's raw HID reports, with a launcher where every slot is customisable — two-, three- and four-finger taps, double taps and swipes in all four directions (eighteen slots) — and each can run one of some forty actions: Show Desktop, last window, next window, minimise/maximise/close window, lock the PC, open rustyfiles, Explorer, Terminal, Settings or a screenshot, tab and navigation shortcuts, editing, media keys, and smooth volume/brightness steps. Tuning sliders set the swipe distances, the level step (1–10%), tap time and the double-tap window shared by two, three and four fingers, with inverted axes and unmute switches. The HUD capsule sits at the bottom centre (or top/corners) and can use rustyfiles' look.json live (theme, colours, accent, font, text size, material), the Windows theme, or Light/Dark/Black, with Auto, HyperGlass, Glass, Solid, Mica or Acrylic materials and a live preview. When rustyfiles is the shell and its HyperIsland is on, a built-in panel brightness change is left to rustyfiles' own capsule, so one capsule rises instead of two (One capsule for brightness, on by default). It sends nothing over the network and asks for no administrator rights.",
-  "usage": "Install it, then Open it or click its tray icon to open the launcher. On the Gestures page pick an action for every tap, double tap and swipe of two, three and four fingers; on Tuning change the distances, the step size and the tap times; on Appearance choose the HUD's theme, material and position; on General turn on Start with Windows or One capsule for brightness. Everything applies at once. Two-finger swipes, two-finger double tap and four-finger double tap do nothing until you give them an action, so two-finger scrolling keeps working. Set Windows' own 3- and 4-finger touchpad gestures to Nothing so they do not act on the same swipes. --uninstall removes the start-with-Windows entry and the add-on's own settings and log.",
+  "description": "Touchpad gestures read straight from the precision touchpad's raw HID reports, with a launcher where every slot is customisable — two-, three- and four-finger taps, double taps and swipes in all four directions (eighteen slots) — and each can run one of some forty actions: Show Desktop, last window, next window, minimise/maximise/close window, lock the PC, open rustyfiles, Explorer, Terminal, Settings or a screenshot, tab and navigation shortcuts, editing, media keys, and smooth volume/brightness steps. Tuning sliders set the swipe distances, the level step (1–10%), tap time and the double-tap window shared by two, three and four fingers, with inverted axes and unmute switches. The HUD capsule sits at the bottom centre (or top/corners) and can use rustyfiles' look.json live (theme, colours, accent, font, text size, material), the Windows theme, or Light/Dark/Black, with Auto, HyperGlass, Glass, Solid, Mica or Acrylic materials and a live preview. Volume and brightness show the same capsule; when rustyfiles is the shell and its HyperIsland is on, a built-in panel brightness step puts rustyfiles' own HyperIsland capsule away for the moment so only this capsule is seen. It sends nothing over the network and asks for no administrator rights.",
+  "usage": "Install it, then Open it or click its tray icon to open the launcher. On the Gestures page pick an action for every tap, double tap and swipe of two, three and four fingers; on Tuning change the distances, the step size and the tap times; on Appearance choose the HUD's theme, material and position; on General turn on Start with Windows or reset the settings. Everything applies at once. Two-finger swipes, two-finger double tap and four-finger double tap do nothing until you give them an action, so two-finger scrolling keeps working. Set Windows' own 3- and 4-finger touchpad gestures to Nothing so they do not act on the same swipes. --uninstall removes the start-with-Windows entry and the add-on's own settings and log.",
   "screenshots": [
-    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.3.0/assets/launcher-gestures.png",
-    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.3.0/assets/launcher-tuning.png",
-    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.3.0/assets/launcher-appearance.png",
-    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.3.0/assets/hud-volume.png"
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-gestures.png",
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-tuning.png",
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-appearance.png",
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/hud-volume.png"
   ]
 }
 ```

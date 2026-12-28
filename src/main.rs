@@ -9,9 +9,10 @@
 //! fingers tap goes to the next track and two quick ones to the previous. Two-finger swipes, the two-finger double tap and the
 //! four-finger double tap are `none` until someone gives them an action.
 //!
-//! A brightness step of the built-in panel is left to RustyFiles' own capsule when RustyFiles is the shell and its HyperIsland
-//! is on (`rustyfiles`, the launcher's "one capsule" switch): Windows raises RustyFiles' capsule for the same change, and two
-//! capsules in the same spot rose and faded one behind the other.
+//! Brightness steps show the same capsule as volume steps, on every display. A step of the built-in panel makes Windows
+//! announce the change to RustyFiles too, whose HyperIsland would raise its own capsule in the same spot for about two seconds
+//! when RustyFiles is the shell and HyperIsland is on; `rustyfiles` hides that one window for the moment so only the add-on's
+//! capsule is seen (the launcher's 0.3.0 "one capsule" switch, which left brightness to HyperIsland's look, is gone).
 //!
 //! The HUD capsule (`hud`) follows RustyFiles' look (`look`, watched live, with the launcher's overrides) and the tray icon's
 //! menu turns the gestures on or off, opens the launcher, starts the add-on with Windows, or exits.
@@ -569,8 +570,8 @@ fn run_action(action: &str, s: &Settings, audio: &mut audio::Audio, brightness: 
             }
             None => crate::note!("volume: no output device answered"),
         },
-        "brightness_up" => brightness_step(brightness, 1, step, s, hud_tx),
-        "brightness_down" => brightness_step(brightness, -1, step, s, hud_tx),
+        "brightness_up" => brightness_step(brightness, 1, step, hud_tx),
+        "brightness_down" => brightness_step(brightness, -1, step, hud_tx),
         "play_pause" => {
             media::play_pause();
         }
@@ -605,24 +606,18 @@ fn volume_step(audio: &mut audio::Audio, delta: i32, step: f32, unmute_on_up: bo
     }
 }
 
-/// One brightness step and its capsule. A step of the built-in panel (`\\.\LCD`) makes Windows announce the change to every
-/// listener, RustyFiles included: when RustyFiles is the shell and its own HyperIsland capsule will show it, the add-on leaves
-/// the capsule to RustyFiles ("one capsule" on) instead of drawing a second one in the same spot. A DDC/CI monitor's step is
-/// heard by nobody else, so the add-on's capsule always shows there.
-fn brightness_step(brightness: &mut brightness::Brightness, delta: i32, step: f32, s: &Settings, hud_tx: &Sender<HudMsg>) {
+/// One brightness step and its capsule: always the add-on's own capsule, the same one volume steps show. A step of the
+/// built-in panel (`\\.\LCD`) makes Windows announce the change to every listener, RustyFiles included: when RustyFiles is the
+/// shell and its own HyperIsland capsule would come up in the same spot, the add-on hides that window for the moment, so only
+/// the add-on's capsule is seen. A DDC/CI monitor's step is heard by nobody else.
+fn brightness_step(brightness: &mut brightness::Brightness, delta: i32, step: f32, hud_tx: &Sender<HudMsg>) {
     match brightness.step(delta, step) {
         Some((level, source)) => {
-            let percent = (level * 100.0).round() as i32;
-            if source == brightness::Source::Lcd && s.hud.one_capsule && rustyfiles::shows_own_brightness_capsule() {
-                crate::note!(
-                    "brightness {:+} step {}%: {}% (built-in panel, RustyFiles' own HyperIsland capsule shows it: one capsule only)",
-                    delta,
-                    (step * 100.0).round() as i32,
-                    percent
-                );
-                return;
+            // (started before anything else in this step, so the watcher is watching by the time RustyFiles' window comes up)
+            if source == brightness::Source::Lcd && rustyfiles::shows_own_brightness_capsule() {
+                rustyfiles::suppress_own_brightness_capsule();
             }
-            crate::note!("brightness {:+} step {}%: {}%", delta, (step * 100.0).round() as i32, percent);
+            crate::note!("brightness {:+} step {}%: {}%", delta, (step * 100.0).round() as i32, (level * 100.0).round() as i32);
             let _ = hud_tx.send(HudMsg::Show { kind: HudKind::Brightness, level, muted: false });
         }
         None => crate::note!("brightness: no display answered"),

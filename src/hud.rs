@@ -2,11 +2,13 @@
 //! is on by default (the launcher can move it to the top or the corners), drawn with GDI+ into a click-through, never-activated,
 //! topmost layered window (per-pixel alpha) at about 60 frames a second while visible.
 //!
-//! It is the HUD the add-on's user liked from RustyFiles' HyperIsland: a round accent-tinted plate with the speaker or the sun,
-//! the 7 px level bar across it, and the percent at the end. A step makes the bar surge from where it is drawn to the new level
-//! (a small overshoot, [`HUD_FILL_MS`]); the capsule rises into place, holds for a moment after the last step and sinks away.
-//! There is deliberately no glow, ring or wash around the symbol on a change: the user asked for that halo to be gone, so the
-//! plate and the capsule keep their rest colours and only the bar and the number move.
+//! Volume and brightness steps draw this same capsule: a round accent-tinted plate with the speaker or the sun, the 7 px level
+//! bar across it, and the percent at the end. A step makes the bar surge from where it is drawn to the new level (a small
+//! overshoot, [`HUD_FILL_MS`]); the capsule rises into place, holds for a moment after the last step and sinks away. There is
+//! deliberately no glow, ring or wash around the symbol on a change: the user asked for that halo to be gone, so the plate and
+//! the capsule keep their rest colours and only the bar and the number move. For a brightness step of the built-in panel,
+//! `rustyfiles::suppress_own_brightness_capsule` keeps RustyFiles' own HyperIsland capsule hidden for the moment, so this
+//! capsule is the only one on screen and brightness looks exactly like volume.
 //!
 //! Colours, material, position and whether the HUD is shown at all come from the resolved [`Ink`] (`look::ink_for`, so the
 //! launcher's theme and material choices and RustyFiles' look.json are applied in one place).
@@ -35,8 +37,8 @@ pub const HUD_FILL_MS: f32 = 420.0;
 pub const HOLD_MS: f32 = 1250.0;
 pub const FADE_MS: f32 = 240.0;
 pub const APPEAR_MS: f32 = 200.0;
-/// The capsule's logical size: RustyFiles' compact HyperIsland capsule (220 x 36, fully rounded), so the HUD reads and sits
-/// exactly where RustyFiles' own volume and brightness capsule does.
+/// The capsule's logical size: 220 x 36, fully rounded (the compact capsule proportions of RustyFiles' HyperIsland), so the
+/// HUD sits where the user expects a volume or brightness capsule, in the add-on's own look.
 pub const PILL_W: f32 = 220.0;
 pub const PILL_H: f32 = 36.0;
 /// How far above the work area's bottom edge the capsule's bottom stands, in logical px: the height of RustyFiles' bottom dock
@@ -410,7 +412,7 @@ fn render_frame(hwnd: HWND, st: &mut HudState, ink: &Ink, surface: &mut Option<C
     let g = Gfx::new(surf.graphics, layout.s);
     draw_capsule(&g, &layout, ink, st.kind, st.value, st.muted, fill);
     surf.flush();
-    // (topmost again on every frame: the capsule stays above RustyFiles' HyperIsland when both show a brightness change)
+    // (topmost again on every frame: the capsule stays above the dock and whatever else is on the desktop)
     let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), win_x, win_y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
     surf.present(hwnd, win_x, win_y, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
 

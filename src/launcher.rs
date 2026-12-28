@@ -74,7 +74,6 @@ enum SliderId {
 enum ToggleId {
     Enabled,
     Startup,
-    OneCapsule,
     ShowHud,
     InvertV,
     InvertH,
@@ -457,10 +456,6 @@ fn on_click(st: &mut LState, id: Id, lx: f32) {
                         crate::note!("launcher: start with Windows failed: {e}");
                     }
                 }
-                ToggleId::OneCapsule => {
-                    settings::update(|s| s.hud.one_capsule = !s.hud.one_capsule);
-                    crate::apply_settings();
-                }
                 ToggleId::ShowHud => {
                     settings::update(|s| s.hud.show = !s.hud.show);
                     crate::apply_settings();
@@ -670,7 +665,7 @@ fn render(st: &mut LState) {
         Tab::Gestures => ("Gestures", "Choose what every touchpad gesture does, for two, three and four fingers. Changes apply at once."),
         Tab::Tuning => ("Tuning", "How far the fingers travel, how long a tap may last, and how big a level step is."),
         Tab::Appearance => ("Appearance", "The HUD capsule's theme, material and place. The tray icon follows the accent."),
-        Tab::General => ("General", "Turn the gestures on, start with Windows, keep one brightness capsule, or reset everything."),
+        Tab::General => ("General", "Turn the gestures on, start with Windows, or reset everything."),
     };
     text(&g, &font, title, sx(MAIN_X), sy(24.0), 520.0, 30.0, 21.0, true, ui.text, Align::Left);
     text(&g, &font, subtitle, sx(MAIN_X), sy(58.0), 620.0, 18.0, 11.5, false, ui.secondary, Align::Left);
@@ -951,15 +946,7 @@ fn draw_general_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, s: 
     toggle_row(g, regions, ui, font, ToggleId::Enabled, "Gestures enabled", s.enabled, hot, mx, my + y, MAIN_W);
     y += 46.0 + 8.0;
     toggle_row(g, regions, ui, font, ToggleId::Startup, "Start with Windows", startup::is_enabled(), hot, mx, my + y, MAIN_W);
-    y += 46.0 + 8.0;
-    toggle_row(g, regions, ui, font, ToggleId::OneCapsule, "One capsule for brightness", s.hud.one_capsule, hot, mx, my + y, MAIN_W);
-    y += 46.0 + 4.0;
-    let one_capsule_note = "When RustyFiles is the shell and its HyperIsland is on, a change of the built-in panel's brightness is left to RustyFiles' own capsule, so two capsules never rise in the same spot. External monitors over DDC/CI always use this add-on's capsule.";
-    let note_lines = wrap_text(one_capsule_note, 100);
-    for (i, line) in note_lines.iter().enumerate() {
-        text(g, font, line, mx + 6.0, my + y + i as f32 * 16.0, MAIN_W - 12.0, 16.0, 11.5, false, ui.secondary, Align::Left);
-    }
-    y += note_lines.len() as f32 * 16.0 + 12.0;
+    y += 46.0 + 14.0;
 
     // reset buttons
     let bw = (MAIN_W - 12.0) / 2.0;
