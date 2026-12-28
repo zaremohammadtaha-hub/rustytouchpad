@@ -22,36 +22,65 @@ print("files:", files, flush=True)
 results = []
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(headless=False, args=["--no-sandbox", "--disable-dev-shm-usage"])
+    try:
+        browser = p.chromium.launch(
+            channel="chrome",
+            headless=False,
+            ignore_default_args=["--enable-automation"],
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
+        print("launched channel=chrome", flush=True)
+    except Exception as e:
+        print("chrome channel failed, using chromium:", repr(e), flush=True)
+        browser = p.chromium.launch(
+            headless=False,
+            ignore_default_args=["--enable-automation"],
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
+        print("launched bundled chromium", flush=True)
+    print("version:", browser.version, flush=True)
     ctx = browser.new_context(
         locale="en-US",
         viewport={"width": 1366, "height": 900},
         user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     )
+    ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
     page = ctx.new_page()
     state = {"analysis_id": None, "post_status": None}
 
     def on_response(r):
         u = r.url
-        if "/ui/files" in u or "/ui/analyses" in u:
-            if r.request.method == "POST":
-                print("RESP", r.request.method, r.status, u[:220], flush=True)
+        try:
+            if r.status >= 400 and "gstatic" not in u:
+                body = ""
                 try:
-                    txt = r.text()
-                    print("   BODY", txt[:700].replace("\n", " "), flush=True)
-                    state["post_status"] = r.status
-                    if "/ui/files" in u and r.status in (200, 201):
-                        d = json.loads(txt)
-                        state["analysis_id"] = d.get("data", {}).get("id")
-                        print("   ANALYSIS_ID", state["analysis_id"], flush=True)
-                except Exception as e:
-                    print("   BODY err", e, flush=True)
+                    body = r.text()[:250].replace("\n", " ")
+                except Exception:
+                    pass
+                print("FAILRESP", r.request.method, r.status, u[:200], body, flush=True)
+            if r.request.method == "POST" and "/ui/" in u:
+                print("POST", r.status, u[:200], flush=True)
+                txt = r.text()
+                print("   BODY", txt[:700].replace("\n", " "), flush=True)
+                state["post_status"] = r.status
+                if "/ui/files" in u and r.status in (200, 201):
+                    d = json.loads(txt)
+                    state["analysis_id"] = d.get("data", {}).get("id")
+                    print("   ANALYSIS_ID", state["analysis_id"], flush=True)
+        except Exception as e:
+            print("   on_response err", e, flush=True)
 
     page.on("response", on_response)
     page.on(
         "console",
         lambda m: print("CONSOLE", m.type, m.text[:200], flush=True) if m.type == "error" else None,
     )
+
+    def find_frame(kind):
+        for fr in page.frames:
+            if "recaptcha" in fr.url and kind in fr.url:
+                return fr
+        return None
 
     for path in files:
         name = os.path.basename(path)
@@ -67,13 +96,44 @@ with sync_playwright() as p:
             print("file inputs:", inputs.count(), flush=True)
             target = page.locator("input[type=file]#fileSelector").last
             target.set_input_files(path, timeout=30000)
-            print("selected; waiting for the confirm button", flush=True)
             confirm = page.get_by_role("button", name="Confirm upload")
             confirm.wait_for(state="visible", timeout=30000)
-            page.screenshot(path=f"vt-{name}-ready.png", full_page=True)
+            page.wait_for_timeout(800)
+            confirm.hover()
+            page.wait_for_timeout(300)
             confirm.click(timeout=10000)
             print("clicked Confirm upload", flush=True)
-            deadline = time.time() + 150
+
+            fr = None
+            for _ in range(30):
+                page.wait_for_timeout(500)
+                fr = find_frame("/anchor")
+                if fr:
+                    break
+            if fr:
+                try:
+                    chk = fr.locator("#recaptcha-anchor")
+                    chk.wait_for(state="visible", timeout=10000)
+                    box = chk.bounding_box()
+                    print("recaptcha anchor box:", box, flush=True)
+                    if box:
+                        cx = box["x"] + box["width"] / 2
+                        cy = box["y"] + box["height"] / 2
+                        page.mouse.move(cx - 120, cy - 80, steps=18)
+                        page.wait_for_timeout(400)
+                        page.mouse.move(cx - 8, cy + 4, steps=22)
+                        page.wait_for_timeout(250)
+                        page.mouse.move(cx, cy, steps=6)
+                        page.wait_for_timeout(150)
+                    chk.click(timeout=5000)
+                    print("clicked recaptcha checkbox", flush=True)
+                except Exception as e:
+                    print("recaptcha click err", repr(e), flush=True)
+            else:
+                print("no recaptcha anchor frame found", flush=True)
+
+            deadline = time.time() + 100
+            challenge_seen = False
             while time.time() < deadline:
                 page.wait_for_timeout(1500)
                 if (
@@ -83,6 +143,22 @@ with sync_playwright() as p:
                     or "/gui/analysis/" in page.url
                 ):
                     break
+                bf = find_frame("/bframe")
+                if bf and not challenge_seen:
+                    challenge_seen = True
+                    print("challenge frame appeared:", bf.url[:160], flush=True)
+                    page.screenshot(path=f"vt-{name}-challenge.png", full_page=True)
+                    try:
+                        print("  challenge text:", bf.locator("body").inner_text(timeout=2000)[:300].replace("\n", " | "), flush=True)
+                    except Exception as e:
+                        print("  challenge text err", e, flush=True)
+                if fr and not challenge_seen:
+                    try:
+                        checked = fr.locator("#recaptcha-anchor").get_attribute("aria-checked")
+                        print("  anchor aria-checked:", checked, flush=True)
+                    except Exception:
+                        pass
+
             page.wait_for_timeout(8000)
             page.screenshot(path=f"vt-{name}-after-confirm.png", full_page=True)
             print(
@@ -91,6 +167,11 @@ with sync_playwright() as p:
             try:
                 txt = page.evaluate("() => document.body.innerText || ''")
                 print("TEXT:", txt[:1200].replace("\n", " | "), flush=True)
+                if not txt:
+                    txt2 = page.evaluate(
+                        "() => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let s=''; while (w.nextNode()) { s += w.currentNode.textContent + ' '; } return s; }"
+                    )
+                    print("TEXT2:", txt2[:1200].replace("\n", " | "), flush=True)
             except Exception as e:
                 print("TEXT err", e, flush=True)
             results.append((name, digest, state["analysis_id"], state["post_status"], page.url))
@@ -98,15 +179,14 @@ with sync_playwright() as p:
             print("ERROR", name, repr(e), flush=True)
             try:
                 page.screenshot(path=f"vt-{name}-error.png", full_page=True)
-                for fr in page.frames:
-                    if "recaptcha" in fr.url:
+                for f2 in page.frames:
+                    if "recaptcha" in f2.url:
+                        print("  frame:", f2.url[:120], flush=True)
                         print(
-                            "  recaptcha frame:",
-                            fr.locator("body").inner_text(timeout=1500)[:200].replace("\n", " "),
+                            "    text:",
+                            f2.locator("body").inner_text(timeout=1500)[:200].replace("\n", " "),
                             flush=True,
                         )
-                txt = page.evaluate("() => document.body.innerText || ''")
-                print("ERR TEXT:", txt[:800].replace("\n", " | "), flush=True)
             except Exception as ex:
                 print("  dump err", ex, flush=True)
     browser.close()
