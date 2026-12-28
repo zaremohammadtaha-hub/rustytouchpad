@@ -5,8 +5,9 @@ them. Out of the box: three fingers down shows the desktop and three fingers up 
 fingers up or down change the volume and four fingers right or left change the brightness, both in smooth 1% steps; two fingers
 tapped toggle play/pause, three fingers tapped go to the next track and two quick three-finger taps go to the previous one. A
 HUD in RustyFiles' compact capsule style sits at the bottom centre of the screen, above the dock, and follows RustyFiles' look
-(`look.json`: theme, colours, accent, font, text size, material, watched live). Every gesture, the tuning and the HUD's theme,
-material and position can be changed in the launcher.
+(`look.json`: theme, colours, accent, font, text size, material, watched live). Every gesture of two, three and four fingers —
+tap, double tap and the four swipe directions — the tuning, and the HUD's theme, material and position can be changed in the
+launcher.
 
 | Gesture (default) | What it does |
 |---|---|
@@ -17,23 +18,27 @@ material and position can be changed in the launcher.
 | Two fingers tap | Play/pause whatever is playing |
 | Three fingers tap | Next track |
 | Two quick three-finger taps | Previous track |
-| Four fingers tap | Nothing by default (any action can be given to it) |
+| Two-finger swipes (up, down, left, right) | Nothing by default: two fingers stay free for scrolling and gestures of other programs until you give them an action |
+| Two-finger double tap | Nothing by default |
+| Four fingers tap / double tap | Nothing by default (any action can be given to them) |
 
-Four-finger steps are fine: the first fires after 5 mm of travel, then one every 1.5 mm in the locked direction. The gestures
-come from the touchpad's raw HID reports, so they work wherever the pointer is, not only over a RustyFiles window. Two-finger
-scrolling and every other pad gesture is left alone. Set Windows' own three- and four-finger touchpad gestures to **Nothing** in
-Settings › Bluetooth & devices › Touchpad, otherwise both act on the same swipe.
+Four-finger and two-finger steps are fine: the first fires after 5 mm of travel, then one every 1.5 mm in the locked direction.
+A single tap of two, three or four fingers waits the double-tap window (360 ms by default) before its action runs, so a second
+tap of the same finger count inside that window can run the double-tap action instead; a double tap runs at once. The gestures
+come from the touchpad's raw HID reports, so they work wherever the pointer is, not only over a RustyFiles window. Scrolling,
+pinches, five fingers and every other pad gesture are left alone. Set Windows' own three- and four-finger touchpad gestures to
+**Nothing** in Settings › Bluetooth & devices › Touchpad, otherwise both act on the same swipe.
 
 ## Install
 
 RustyFiles add-ons are plain programs in their own folder. The package is one zip with `rustytouchpad.exe` at the top; it
 unpacks into `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\<version>\` with `installed.json`
-(`{"version":"0.2.0","exe":"rustytouchpad.exe"}`) beside it and a `current` junction that survives updates.
+(`{"version":"0.3.0","exe":"rustytouchpad.exe"}`) beside it and a `current` junction that survives updates.
 
 - **From RustyFiles:** once an entry is in the add-on list (see [Publishing](#publishing)), open **Settings › Add-ons**, press
   **Install** on RustyTouchpad, then **Open** (or leave it to start with Windows, below).
-- **By hand for your own PC:** unpack the zip into `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\0.2.0\`, write the
-  `installed.json` above, point a `current` junction at `0.2.0`, and start
+- **By hand for your own PC:** unpack the zip into `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\0.3.0\`, write the
+  `installed.json` above, point a `current` junction at `0.3.0`, and start
   `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\current\rustytouchpad.exe`.
 - When RustyFiles starts an add-on it passes `--theme <system|light|dark|black> --lang <code>` and sets `RUSTYFILES_LOOK` to
   `look.json`. The add-on follows that file (see [Following look.json](#following-lookjson)). Started any other way (a shortcut,
@@ -61,13 +66,18 @@ applies at once to the running add-on and is saved to `%APPDATA%\rustytouchpad\s
 
 Every gesture slot has a dropdown with the same catalogue of actions, grouped:
 
-- **Two fingers:** tap.
+- **Two fingers:** tap, double tap, swipe up, swipe down, swipe left, swipe right.
 - **Three fingers:** tap, double tap, swipe up, swipe down, swipe left, swipe right.
-- **Four fingers:** tap, swipe up, swipe down, swipe left, swipe right.
+- **Four fingers:** tap, double tap, swipe up, swipe down, swipe left, swipe right.
 
 **Volume up/down and brightness up/down repeat** while you keep swiping in the same direction (one step every *step distance*);
 every other action fires **once per swipe**, on its first step (or on its tap). A swipe locks to the first axis the fingers
 travel along, so a diagonal or a sideways drift after that does not change the action.
+
+Taps of the same finger count pair into a double tap inside the *double-tap window* (360 ms by default); two-finger, three-finger
+and four-finger taps each have their own pending tap, so they never pair with one another. `settings.json` lists all eighteen
+slots under `gestures` (`tap2`, `tap2_double`, `two_up`, `two_down`, `two_left`, `two_right`, `tap3`, `tap3_double`, `three_up`,
+`three_down`, `three_left`, `three_right`, `tap4`, `tap4_double`, `four_up`, `four_down`, `four_left`, `four_right`).
 
 The actions, gathered from what touchpad-gesture tools on Windows offer (Touch, GestureSign and the like):
 
@@ -89,12 +99,12 @@ application windows in z-order.
 
 | Setting | Range | Default |
 |---|---|---|
-| Swipe start distance (four fingers) | 3 – 15 mm | 5 mm |
+| Swipe start distance (two and four fingers) | 3 – 15 mm | 5 mm |
 | Step distance (between steps) | 0.5 – 6 mm | 1.5 mm |
 | Three-finger swipe distance | 6 – 24 mm | 12 mm |
 | Level step (volume and brightness) | 1 – 10 % | 1 % |
 | Longest tap time | 120 – 500 ms | 320 ms |
-| Double-tap window (three fingers) | 150 – 700 ms | 360 ms |
+| Double-tap window (two, three and four fingers) | 150 – 700 ms | 360 ms |
 
 And three switches: **Swap up / down swipe actions**, **Swap left / right swipe actions** (for an inverted or "natural"
 direction without remapping every direction), and **Unmute when the volume goes up**.
@@ -113,8 +123,15 @@ direction without remapping every direction), and **Unmute when the volume goes 
 
 ### General
 
-**Gestures enabled**, **Start with Windows**, **Reset gestures to defaults**, **Reset all settings**, and the add-on's version,
-repository link, where its settings live and what uninstall removes.
+**Gestures enabled**, **Start with Windows**, **One capsule for brightness** (on by default, see
+[Brightness changes are heard by everyone](#limitations)), **Reset gestures to defaults**, **Reset all settings**, and the
+add-on's version, repository link, where its settings live and what uninstall removes.
+
+With **One capsule for brightness** on, a brightness step of the laptop's built-in panel is left to RustyFiles' own HyperIsland
+capsule whenever RustyFiles is the shell and HyperIsland is on (`dock_hyperisland = true`, `desktop_only = false` in
+`%APPDATA%\rustyfiles\settings.toml`), so only one capsule rises instead of two in the same spot. The add-on's capsule still
+shows for DDC/CI monitors (which send Windows no notification), when RustyFiles is not the shell (Explorer is), or when
+HyperIsland is off. Turning the switch off brings back the add-on's own brightness capsule on top of RustyFiles'.
 
 ### Commands
 
@@ -123,11 +140,11 @@ A second start asks the running copy for the launcher (`--launcher` / `--setting
 
 | Command | Effect |
 |---|---|
-| `ping`, `status` | `pong`; `enabled=1 startup=1 hud_theme=auto hud_material=auto hud_position=bottom version=0.2.0` |
+| `ping`, `status` | `pong`; `enabled=1 startup=1 hud_theme=auto hud_material=auto hud_position=bottom version=0.3.0` |
 | `launcher`, `settings` | Opens the launcher |
 | `activate` | Shows the current volume in the HUD |
 | `enable`, `disable`, `toggle` | Turns the gestures on or off (saved in the add-on's settings) |
-| `trigger <slot>` | Runs a gesture slot's action as if that gesture happened (`tap2`, `tap3`, `tap3_double`, `tap4`, `three_up`, `three_down`, `three_left`, `three_right`, `four_up`, `four_down`, `four_left`, `four_right`) |
+| `trigger <slot>` | Runs a gesture slot's action as if that gesture happened (`tap2`, `tap2_double`, `two_up`, `two_down`, `two_left`, `two_right`, `tap3`, `tap3_double`, `three_up`, `three_down`, `three_left`, `three_right`, `tap4`, `tap4_double`, `four_up`, `four_down`, `four_left`, `four_right`) |
 | `action <id>` | Runs any action of the catalogue (`show_desktop`, `volume_up`, `next_track`, `copy`, …) |
 | `set <slot> <action id>` | Changes one gesture's action, as the launcher's dropdown does |
 | `volume-up`, `volume-down`, `brightness-up`, `brightness-down` | One step of the current level step, as a four-finger swipe does |
@@ -171,12 +188,15 @@ the 7 px level bar across it and the percent at the end, right-aligned; when mut
 while the percent still shows the volume. It is a layered, click-through, never-activated window (it takes no focus and no
 click). It rises into place, its bar glides to the new level with a small overshoot and sinks away shortly after the last step.
 There is deliberately no glow, ring or halo around the symbol or the capsule when the level changes. While shown the capsule
-keeps itself at the top of the topmost band, so on a brightness change it lies over RustyFiles' own capsule in the same spot.
+keeps itself at the top of the topmost band. On a change of the built-in panel's brightness RustyFiles' own HyperIsland capsule
+comes up in the same spot too; the add-on's **One capsule for brightness** switch decides between leaving that capsule to
+RustyFiles (on by default: the add-on draws nothing for that step) and drawing its own over it (off).
 
 ## What it touches outside its own folder
 
-- `%APPDATA%\rustytouchpad\settings.json` — the add-on's own settings (gestures, tuning, HUD theme/material/position/show) and
-  whether gestures are enabled.
+- `%APPDATA%\rustytouchpad\settings.json` — the add-on's own settings (all eighteen gesture slots, tuning, HUD
+  theme/material/position/show, one capsule) and whether gestures are enabled. It also reads RustyFiles'
+  `%APPDATA%\rustyfiles\settings.toml` (read-only, only when a brightness step happens) to see whether HyperIsland is on.
 - `%LOCALAPPDATA%\rustytouchpad\rustytouchpad.log` — a small log, cut back when it passes 512 KB.
 - `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\RustyTouchpad` — only if you turn **Start with Windows** on.
 
@@ -189,12 +209,15 @@ ends anything left and deletes the add-on folder.
 - **Show Desktop is the add-on's own.** RustyFiles' Win+D and the corner button keep their own cycle, so mixing Win+D and the
   three-finger gesture inside one Show Desktop cycle does not restore the windows the other one minimized. The add-on never
   minimizes RustyFiles' own desktop, dock or tray windows, nor tool windows such as other add-ons' HUDs.
-- **Brightness changes are heard by everyone.** Windows announces a laptop panel's brightness change to every listener, so on a
-  brightness step RustyFiles' HyperIsland capsule comes up in the same place and HUD add-ons such as RustyIsland may show their
-  own display too. RustyFiles' capsule is the same size in the same spot and the add-on's capsule stays above it, so normally
-  only the add-on's is seen there (if the dock is moved, resized or not at the bottom, the fixed 73 px lift no longer lines up
-  exactly); RustyIsland's is its own, at the top. Volume changes made through Core Audio from outside RustyFiles do not trigger
-  RustyFiles' volume HUD.
+- **Brightness changes are heard by everyone.** Windows announces a built-in panel's brightness change to every listener, and
+  RustyFiles shows its own HyperIsland capsule for it when RustyFiles is the shell (or owns the shell through Windows'
+  `ShellAppRuntime.exe`) and HyperIsland is on. With **One capsule for brightness** on (the default) the add-on leaves a
+  built-in panel's brightness step to RustyFiles' capsule, so one capsule shows instead of two in the same spot; with the switch
+  off, the add-on's own capsule shows too and stays above RustyFiles' (if the dock is moved, resized or not at the bottom, the
+  fixed 73 px lift no longer lines up exactly). A DDC/CI monitor's brightness change sends Windows no notification, so the
+  add-on's capsule always shows there. HUD add-ons such as RustyIsland may show their own display as well (its is at the top),
+  and with the switch off RustyFiles' and the add-on's capsules both rise on a panel step. Volume changes made through Core
+  Audio from outside RustyFiles do not trigger RustyFiles' volume HUD.
 - **Three fingers up needs the desktop in front.** While an application window is in front the gesture does nothing. If the
   add-on's own Show Desktop is what put the windows away, it brings them all back as before; when the desktop was reached some
   other way (RustyFiles' Win+D, minimized windows), it restores and activates the last normal application window it saw in
@@ -204,9 +227,9 @@ ends anything left and deletes the add-on folder.
   video player — through Explorer or RustyFiles' shell host. Window commands (minimize, maximize, close, next window) act
   directly on the foreground window instead of sending Win+key shortcuts. Lock the PC runs `rundll32 user32.dll,LockWorkStation`.
 - **The launcher is in English**, and its own surface is drawn in the selected HUD theme's light or dark mode and accent.
-- **A real precision touchpad is required.** The recognizer (swipes, taps, the double three-finger tap) is tested with unit
-  tests and the raw-input registration is checked on a running copy; a virtual machine or a mouse cannot exercise real finger
-  reports.
+- **A real precision touchpad is required.** The recognizer (two-, three- and four-finger swipes and taps, the double-tap
+  pairing) is tested with unit tests and the raw-input registration is checked on a running copy; a virtual machine or a mouse
+  cannot exercise real finger reports.
 
 ## Build and try
 
@@ -229,7 +252,7 @@ zip's SHA-256 and size pinned in the entry, and a pull request to `gelenmedya/ru
 {
   "id": "rustytouchpad",
   "name": "RustyTouchpad",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "by": "community",
   "author": "zaremohammadtaha-hub",
@@ -237,25 +260,26 @@ zip's SHA-256 and size pinned in the entry, and a pull request to `gelenmedya/ru
   "source": "https://github.com/zaremohammadtaha-hub/rustytouchpad",
   "files": {
     "x64": {
-      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.2.0/rustytouchpad-0.2.0-x64.zip",
-      "sha256": "e24d061cd03033132d56816c4655e7814f7095f4ec34c22538a6ef7e5751ca14",
-      "size": 347184
+      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.3.0/rustytouchpad-0.3.0-x64.zip",
+      "sha256": "<64 hex digits>",
+      "size": 0
     },
     "arm64": {
-      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.2.0/rustytouchpad-0.2.0-arm64.zip",
-      "sha256": "c8c1c2da982ebe004f274faf8b1ed24823bda42a7e76318c3efa82598e3364fa",
-      "size": 328473
+      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.3.0/rustytouchpad-0.3.0-arm64.zip",
+      "sha256": "<64 hex digits>",
+      "size": 0
     }
   },
   "uninstall": "--uninstall",
-  "icon": "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.2.0/assets/rustytouchpad-256.png",
-  "summary": "Touchpad gestures for RustyFiles: a launcher to customise every swipe and tap, smooth volume and brightness, HUD themes and materials",
-  "description": "Touchpad gestures read straight from the precision touchpad's raw HID reports, with a launcher where every slot is customisable — two-finger tap, three-finger tap and double tap, three- and four-finger swipes in all four directions, and four-finger tap — and each can run one of some forty actions: Show Desktop, last window, next window, minimise/maximise/close window, lock the PC, open RustyFiles, Explorer, Terminal, Settings or a screenshot, tab and navigation shortcuts, editing, media keys, and smooth volume/brightness steps. Tuning sliders set the swipe distances, the level step (1–10%), tap time and double-tap window, with inverted axes and unmute switches. The HUD capsule sits at the bottom centre (or top/corners) and can use RustyFiles' look.json live (theme, colours, accent, font, text size, material), the Windows theme, or Light/Dark/Black, with Auto, HyperGlass, Glass, Solid, Mica or Acrylic materials and a live preview. It sends nothing over the network and asks for no administrator rights.",
-  "usage": "Install it, then Open it or click its tray icon to open the launcher. On the Gestures page pick an action for every swipe and tap; on Tuning change the distances, the step size and the tap times; on Appearance choose the HUD's theme, material and position. Everything applies at once. Start with Windows is off until you turn it on in General or the tray menu. Set Windows' own 3- and 4-finger touchpad gestures to Nothing so they do not act on the same swipes. --uninstall removes the start-with-Windows entry and the add-on's own settings and log.",
+  "icon": "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.3.0/assets/rustytouchpad-256.png",
+  "summary": "Touchpad gestures for RustyFiles: a launcher to customise every swipe and tap of two, three and four fingers, smooth volume and brightness, HUD themes and materials",
+  "description": "Touchpad gestures read straight from the precision touchpad's raw HID reports, with a launcher where every slot is customisable — two-, three- and four-finger taps, double taps and swipes in all four directions (eighteen slots) — and each can run one of some forty actions: Show Desktop, last window, next window, minimise/maximise/close window, lock the PC, open RustyFiles, Explorer, Terminal, Settings or a screenshot, tab and navigation shortcuts, editing, media keys, and smooth volume/brightness steps. Tuning sliders set the swipe distances, the level step (1–10%), tap time and the double-tap window shared by two, three and four fingers, with inverted axes and unmute switches. The HUD capsule sits at the bottom centre (or top/corners) and can use RustyFiles' look.json live (theme, colours, accent, font, text size, material), the Windows theme, or Light/Dark/Black, with Auto, HyperGlass, Glass, Solid, Mica or Acrylic materials and a live preview. When RustyFiles is the shell and its HyperIsland is on, a built-in panel brightness change is left to RustyFiles' own capsule, so one capsule rises instead of two (One capsule for brightness, on by default). It sends nothing over the network and asks for no administrator rights.",
+  "usage": "Install it, then Open it or click its tray icon to open the launcher. On the Gestures page pick an action for every tap, double tap and swipe of two, three and four fingers; on Tuning change the distances, the step size and the tap times; on Appearance choose the HUD's theme, material and position; on General turn on Start with Windows or One capsule for brightness. Everything applies at once. Two-finger swipes, two-finger double tap and four-finger double tap do nothing until you give them an action, so two-finger scrolling keeps working. Set Windows' own 3- and 4-finger touchpad gestures to Nothing so they do not act on the same swipes. --uninstall removes the start-with-Windows entry and the add-on's own settings and log.",
   "screenshots": [
-    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.2.0/assets/launcher-gestures.png",
-    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.2.0/assets/launcher-appearance.png",
-    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.2.0/assets/hud-volume.png"
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.3.0/assets/launcher-gestures.png",
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.3.0/assets/launcher-tuning.png",
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.3.0/assets/launcher-appearance.png",
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.3.0/assets/hud-volume.png"
   ]
 }
 ```

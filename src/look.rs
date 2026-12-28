@@ -134,11 +134,14 @@ pub struct HudSettings {
     /// `bottom` | `top` | `top_right` | `top_left`
     pub position: String,
     pub show: bool,
+    /// For the built-in panel's brightness change: when RustyFiles is the shell and its own HyperIsland capsule is on, let
+    /// RustyFiles show that change alone instead of drawing the add-on's capsule over it (on by default).
+    pub one_capsule: bool,
 }
 
 impl Default for HudSettings {
     fn default() -> Self {
-        HudSettings { theme: "auto".into(), material: "auto".into(), position: "bottom".into(), show: true }
+        HudSettings { theme: "auto".into(), material: "auto".into(), position: "bottom".into(), show: true, one_capsule: true }
     }
 }
 
@@ -542,7 +545,7 @@ mod tests {
     fn theme_material_and_position_choices_override_the_look() {
         let look = Look::parse(SAGE).unwrap();
         // fixed dark theme: dark card, light text, the look's accent lifted for dark, chosen material
-        let dark = ink_for(&look, &HudSettings { theme: "dark".into(), material: "solid".into(), position: "top_right".into(), show: true });
+        let dark = ink_for(&look, &HudSettings { theme: "dark".into(), material: "solid".into(), position: "top_right".into(), show: true, one_capsule: true });
         assert!(dark.dark);
         assert!(dark.text.luminance() > 0.8);
         assert!(dark.surface_bottom.luminance() < 0.25);
@@ -550,15 +553,15 @@ mod tests {
         assert_eq!(dark.material, Material::Solid);
         assert_eq!(dark.position, "top_right");
         // black: nearly black; light: light even from a dark look
-        let black = ink_for(&look, &HudSettings { theme: "black".into(), material: "auto".into(), position: "bottom".into(), show: true });
+        let black = ink_for(&look, &HudSettings { theme: "black".into(), material: "auto".into(), position: "bottom".into(), show: true, one_capsule: true });
         assert!(black.surface_bottom.luminance() < 0.1, "black theme is nearly black even tinted by the look's glass material");
-        let black_solid = ink_for(&look, &HudSettings { theme: "black".into(), material: "solid".into(), position: "bottom".into(), show: true });
+        let black_solid = ink_for(&look, &HudSettings { theme: "black".into(), material: "solid".into(), position: "bottom".into(), show: true, one_capsule: true });
         assert!(black_solid.surface_bottom.luminance() < 0.05, "solid black is opaque, nearly black");
-        let light = ink_for(&look, &HudSettings { theme: "light".into(), material: "auto".into(), position: "bottom".into(), show: true });
+        let light = ink_for(&look, &HudSettings { theme: "light".into(), material: "auto".into(), position: "bottom".into(), show: true, one_capsule: true });
         assert!(!light.dark);
         assert!(light.text.luminance() < 0.25);
         // windows: neutral, independent of the light look's green card
-        let win = ink_for(&look, &HudSettings { theme: "windows".into(), material: "acrylic".into(), position: "top".into(), show: false });
+        let win = ink_for(&look, &HudSettings { theme: "windows".into(), material: "acrylic".into(), position: "top".into(), show: false, one_capsule: true });
         assert_eq!(win.material, Material::Acrylic);
         assert_eq!(win.position, "top");
         assert!(!win.show);
@@ -569,7 +572,7 @@ mod tests {
     fn materials_make_the_capsule_more_translucent_with_a_stronger_edge() {
         let look = Look::parse(SAGE).unwrap();
         let alpha = |m: &str| {
-            let i = ink_for(&look, &HudSettings { theme: "dark".into(), material: m.into(), position: "bottom".into(), show: true });
+            let i = ink_for(&look, &HudSettings { theme: "dark".into(), material: m.into(), position: "bottom".into(), show: true, one_capsule: true });
             (i.surface_top.a, i.border.a)
         };
         let (solid_a, solid_b) = alpha("solid");

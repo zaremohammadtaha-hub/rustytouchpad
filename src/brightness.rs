@@ -219,6 +219,15 @@ impl Drop for Ddc {
     }
 }
 
+/// Which display answered a brightness step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The laptop's built-in panel (`\\.\LCD`): Windows announces the change to every listener, RustyFiles included.
+    Lcd,
+    /// A monitor reached over DDC/CI: nothing outside the add-on hears of it.
+    Ddc,
+}
+
 /// The displays, opened lazily by the first step.
 pub struct Brightness {
     lcd: Option<Lcd>,
@@ -235,12 +244,12 @@ impl Brightness {
     }
 
     /// One step of `step` (e.g. 0.01 for 1%; the launcher's "Level step") in the `delta` direction (+1 or -1) on the first
-    /// display that answers. Returns the new level 0..1.
-    pub fn step(&mut self, delta: i32, step: f32) -> Option<f32> {
+    /// display that answers. Returns the new level 0..1 and which display answered.
+    pub fn step(&mut self, delta: i32, step: f32) -> Option<(f32, Source)> {
         if let Some(level) = self.step_lcd(delta, step) {
-            return Some(level);
+            return Some((level, Source::Lcd));
         }
-        self.step_ddc(delta, step)
+        self.step_ddc(delta, step).map(|level| (level, Source::Ddc))
     }
 
     fn step_lcd(&mut self, delta: i32, step: f32) -> Option<f32> {

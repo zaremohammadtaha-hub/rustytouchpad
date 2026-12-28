@@ -2,11 +2,16 @@
 //!
 //! The gestures come from the touchpad's raw HID reports (`touchpad`), so they work wherever the pointer is. What each gesture
 //! does is chosen in the launcher (`launcher`, opened from the tray, `--launcher`, or `--send launcher`) and saved in
-//! `%APPDATA%\rustytouchpad\settings.json`: every swipe direction and tap of three and four fingers, two-finger tap, double
-//! three-finger tap, tuning (distances, tap times, step size, inverted axes, unmute), and the HUD's theme, material and position.
+//! `%APPDATA%\rustytouchpad\settings.json`: every swipe direction, tap and double tap of two, three and four fingers, tuning
+//! (distances, tap times, step size, inverted axes, unmute), and the HUD's theme, material and position.
 //! The default map is the add-on's original behaviour: three fingers down shows the desktop, three fingers up goes back to the
 //! last window, four fingers change the volume and brightness in smooth 1% steps, two fingers tap toggles play/pause, three
-//! fingers tap goes to the next track and two quick ones to the previous.
+//! fingers tap goes to the next track and two quick ones to the previous. Two-finger swipes, the two-finger double tap and the
+//! four-finger double tap are `none` until someone gives them an action.
+//!
+//! A brightness step of the built-in panel is left to RustyFiles' own capsule when RustyFiles is the shell and its HyperIsland
+//! is on (`rustyfiles`, the launcher's "one capsule" switch): Windows raises RustyFiles' capsule for the same change, and two
+//! capsules in the same spot rose and faded one behind the other.
 //!
 //! The HUD capsule (`hud`) follows RustyFiles' look (`look`, watched live, with the launcher's overrides) and the tray icon's
 //! menu turns the gestures on or off, opens the launcher, starts the add-on with Windows, or exits.
@@ -27,6 +32,7 @@ mod logger;
 mod look;
 mod media;
 mod pipe;
+mod rustyfiles;
 mod settings;
 mod showdesktop;
 mod startup;
@@ -63,7 +69,8 @@ enum Action {
     Gesture(GestureEvent),
     TriggerSlot(GestureSlot),
     RunAction(String),
-    ResolveTapThree(u64),
+    /// The double-tap window of a pending single tap ran out (`fingers`: two, three or four; `id`: which pending tap).
+    ResolveTap { fingers: u8, id: u64 },
     PreviewVolume { level: f32, muted: bool },
     PreviewBrightness { level: f32 },
     ShowCurrentVolume,
@@ -264,8 +271,9 @@ fn print_help() {
          \x20      rustytouchpad --send <command>\n\
          \x20      rustytouchpad --uninstall\n\
          commands: ping, status, activate, launcher, enable, disable, toggle,\n\
-         \x20         trigger <slot> (tap2, tap3, tap3_double, tap4, three_up, three_down, three_left, three_right,\n\
-         \x20                         four_up, four_down, four_left, four_right),\n\
+         \x20         trigger <slot> (tap2, tap2_double, two_up, two_down, two_left, two_right,\n\
+         \x20                         tap3, tap3_double, three_up, three_down, three_left, three_right,\n\
+         \x20                         tap4, tap4_double, four_up, four_down, four_left, four_right),\n\
          \x20         set <slot> <action id> (changes one gesture's action, as the launcher's dropdown does),\n\
          \x20         action <id> (any action of the launcher, e.g. show_desktop, volume_up, next_track, copy),\n\
          \x20         volume-up, volume-down, brightness-up, brightness-down, show-desktop, last-window, play-pause, next, prev,\n\
@@ -352,49 +360,34 @@ fn spawn_actions(rx: Receiver<Action>, act_tx: Sender<Action>, hud_tx: Sender<Hu
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let mut audio = audio::Audio::new();
         let mut brightness = brightness::Brightness::new();
-        // (a single three-finger tap waits the double-tap window for a second one; see Action::ResolveTapThree)
-        let mut tap_three_pending: Option<(u64, Instant)> = None;
-        let mut tap_three_next_id: u64 = 1;
+        // (every single tap waits the double-tap window for a second tap of the same finger count; see Action::ResolveTap)
+        let mut taps = TapTracker::default();
         while let Ok(action) = rx.recv() {
             let s = settings::current();
             match action {
-                Action::Gesture(GestureEvent::Tap { fingers }) => match fingers {
-                    2 => run_gesture_action(GestureSlot::Tap2, true, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx),
-                    3 => {
-                        let now = Instant::now();
-                        let window = s.tuning.double_tap_ms as u64;
-                        let double = tap_three_pending.is_some_and(|(_, at)| now.saturating_duration_since(at).as_millis() as u64 <= window);
-                        if double {
-                            tap_three_pending = None;
-                            crate::note!("gesture: three-finger tap x2");
-                            run_gesture_action(GestureSlot::Tap3Double, true, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
-                        } else {
-                            let id = tap_three_next_id;
-                            tap_three_next_id += 1;
-                            tap_three_pending = Some((id, now));
+                Action::Gesture(GestureEvent::Tap { fingers }) => {
+                    let Some((_, double)) = tap_slots(fingers) else { continue };
+                    let window = s.tuning.double_tap_ms as u64;
+                    match taps.tap(fingers, Instant::now(), window) {
+                        Some(TapOutcome::Double) => {
+                            crate::note!("gesture: {} x2", tap_words(fingers));
+                            run_gesture_action(double, true, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
+                        }
+                        Some(TapOutcome::Pending(id)) => {
                             let tx = act_tx.clone();
                             std::thread::spawn(move || {
                                 std::thread::sleep(Duration::from_millis(window));
-                                let _ = tx.send(Action::ResolveTapThree(id));
+                                let _ = tx.send(Action::ResolveTap { fingers, id });
                             });
                         }
+                        None => {}
                     }
-                    4 => run_gesture_action(GestureSlot::Tap4, true, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx),
-                    _ => {}
-                },
+                }
                 Action::Gesture(GestureEvent::Swipe { fingers, dir, first }) => {
                     let dir = invert_dir(dir, &s.tuning);
-                    let slot = match (fingers, dir) {
-                        (3, Dir::Up) => GestureSlot::ThreeUp,
-                        (3, Dir::Down) => GestureSlot::ThreeDown,
-                        (3, Dir::Left) => GestureSlot::ThreeLeft,
-                        (3, Dir::Right) => GestureSlot::ThreeRight,
-                        (4, Dir::Up) => GestureSlot::FourUp,
-                        (4, Dir::Down) => GestureSlot::FourDown,
-                        (4, Dir::Left) => GestureSlot::FourLeft,
-                        _ => GestureSlot::FourRight,
-                    };
-                    run_gesture_action(slot, first, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
+                    if let Some(slot) = swipe_slot(fingers, dir) {
+                        run_gesture_action(slot, first, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
+                    }
                 }
                 Action::TriggerSlot(slot) => {
                     crate::note!("trigger: {}", slot.key());
@@ -404,11 +397,12 @@ fn spawn_actions(rx: Receiver<Action>, act_tx: Sender<Action>, hud_tx: Sender<Hu
                     crate::note!("action requested: {id}");
                     run_action(&id, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
                 }
-                Action::ResolveTapThree(id) => {
-                    if tap_three_pending.is_some_and(|(pending, _)| pending == id) {
-                        tap_three_pending = None;
-                        crate::note!("gesture: three-finger tap");
-                        run_gesture_action(GestureSlot::Tap3, true, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
+                Action::ResolveTap { fingers, id } => {
+                    if taps.resolve(fingers, id) {
+                        if let Some((single, _)) = tap_slots(fingers) {
+                            crate::note!("gesture: {}", tap_words(fingers));
+                            run_gesture_action(single, true, &s, &mut audio, &mut brightness, &hud_tx, &sd_tx);
+                        }
                     }
                 }
                 Action::PreviewVolume { level, muted } => {
@@ -435,6 +429,97 @@ fn spawn_actions(rx: Receiver<Action>, act_tx: Sender<Action>, hud_tx: Sender<Hu
     });
     if let Err(e) = spawned {
         crate::note!("actions: thread did not start: {e}");
+    }
+}
+
+/// What a tap turns out to be once the double-tap window has passed, or a second tap came inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TapOutcome {
+    /// A second tap of the same finger count came within the window: run the double-tap slot now.
+    Double,
+    /// A first tap: wait for the window to pass (timer `id`) before running the single-tap slot.
+    Pending(u64),
+}
+
+/// Single taps waiting out the double-tap window, one per finger count (two, three and four fingers), so a two-finger tap
+/// never pairs with a three-finger one. Pure.
+#[derive(Default)]
+struct TapTracker {
+    pending: [Option<(u64, Instant)>; 5],
+    next_id: u64,
+}
+
+impl TapTracker {
+    /// A tap of `fingers` fingers finished at `now`: a double tap when the same finger count is still waiting and `now` is
+    /// within `window_ms` of it, else a new pending single tap with its timer id. `None` for a finger count that is no tap.
+    fn tap(&mut self, fingers: u8, now: Instant, window_ms: u64) -> Option<TapOutcome> {
+        if !(2..=4).contains(&fingers) {
+            return None;
+        }
+        let slot = self.pending.get_mut(fingers as usize)?;
+        let double = slot.is_some_and(|(_, at)| now.saturating_duration_since(at).as_millis() as u64 <= window_ms);
+        if double {
+            *slot = None;
+            return Some(TapOutcome::Double);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        *slot = Some((id, now));
+        Some(TapOutcome::Pending(id))
+    }
+
+    /// The timer of pending tap `id` for `fingers` ran out: true when that tap is still waiting (no second tap came in
+    /// time). A timer of a tap that was already paired (or replaced) does nothing.
+    fn resolve(&mut self, fingers: u8, id: u64) -> bool {
+        if !(2..=4).contains(&fingers) {
+            return false;
+        }
+        let Some(slot) = self.pending.get_mut(fingers as usize) else { return false };
+        if slot.is_some_and(|(pending, _)| pending == id) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// The single-tap and double-tap slots of a finger count (two, three or four). Pure.
+fn tap_slots(fingers: u8) -> Option<(GestureSlot, GestureSlot)> {
+    match fingers {
+        2 => Some((GestureSlot::Tap2, GestureSlot::Tap2Double)),
+        3 => Some((GestureSlot::Tap3, GestureSlot::Tap3Double)),
+        4 => Some((GestureSlot::Tap4, GestureSlot::Tap4Double)),
+        _ => None,
+    }
+}
+
+/// The swipe slot of a finger count and direction (two, three or four fingers). Pure.
+fn swipe_slot(fingers: u8, dir: Dir) -> Option<GestureSlot> {
+    Some(match (fingers, dir) {
+        (2, Dir::Up) => GestureSlot::TwoUp,
+        (2, Dir::Down) => GestureSlot::TwoDown,
+        (2, Dir::Left) => GestureSlot::TwoLeft,
+        (2, Dir::Right) => GestureSlot::TwoRight,
+        (3, Dir::Up) => GestureSlot::ThreeUp,
+        (3, Dir::Down) => GestureSlot::ThreeDown,
+        (3, Dir::Left) => GestureSlot::ThreeLeft,
+        (3, Dir::Right) => GestureSlot::ThreeRight,
+        (4, Dir::Up) => GestureSlot::FourUp,
+        (4, Dir::Down) => GestureSlot::FourDown,
+        (4, Dir::Left) => GestureSlot::FourLeft,
+        (4, Dir::Right) => GestureSlot::FourRight,
+        _ => return None,
+    })
+}
+
+/// The gesture's name for the log: "two-finger tap", "three-finger tap", "four-finger tap". Pure.
+fn tap_words(fingers: u8) -> &'static str {
+    match fingers {
+        2 => "two-finger tap",
+        3 => "three-finger tap",
+        4 => "four-finger tap",
+        _ => "tap",
     }
 }
 
@@ -484,8 +569,8 @@ fn run_action(action: &str, s: &Settings, audio: &mut audio::Audio, brightness: 
             }
             None => crate::note!("volume: no output device answered"),
         },
-        "brightness_up" => brightness_step(brightness, 1, step, hud_tx),
-        "brightness_down" => brightness_step(brightness, -1, step, hud_tx),
+        "brightness_up" => brightness_step(brightness, 1, step, s, hud_tx),
+        "brightness_down" => brightness_step(brightness, -1, step, s, hud_tx),
         "play_pause" => {
             media::play_pause();
         }
@@ -520,10 +605,24 @@ fn volume_step(audio: &mut audio::Audio, delta: i32, step: f32, unmute_on_up: bo
     }
 }
 
-fn brightness_step(brightness: &mut brightness::Brightness, delta: i32, step: f32, hud_tx: &Sender<HudMsg>) {
+/// One brightness step and its capsule. A step of the built-in panel (`\\.\LCD`) makes Windows announce the change to every
+/// listener, RustyFiles included: when RustyFiles is the shell and its own HyperIsland capsule will show it, the add-on leaves
+/// the capsule to RustyFiles ("one capsule" on) instead of drawing a second one in the same spot. A DDC/CI monitor's step is
+/// heard by nobody else, so the add-on's capsule always shows there.
+fn brightness_step(brightness: &mut brightness::Brightness, delta: i32, step: f32, s: &Settings, hud_tx: &Sender<HudMsg>) {
     match brightness.step(delta, step) {
-        Some(level) => {
-            crate::note!("brightness {:+} step {}%: {}%", delta, (step * 100.0).round() as i32, (level * 100.0).round());
+        Some((level, source)) => {
+            let percent = (level * 100.0).round() as i32;
+            if source == brightness::Source::Lcd && s.hud.one_capsule && rustyfiles::shows_own_brightness_capsule() {
+                crate::note!(
+                    "brightness {:+} step {}%: {}% (built-in panel, RustyFiles' own HyperIsland capsule shows it: one capsule only)",
+                    delta,
+                    (step * 100.0).round() as i32,
+                    percent
+                );
+                return;
+            }
+            crate::note!("brightness {:+} step {}%: {}%", delta, (step * 100.0).round() as i32, percent);
             let _ = hud_tx.send(HudMsg::Show { kind: HudKind::Brightness, level, muted: false });
         }
         None => crate::note!("brightness: no display answered"),
@@ -794,7 +893,7 @@ fn handle_command(command: &str) -> String {
                 send_action(Action::TriggerSlot(slot));
                 "ok".to_string()
             }
-            None => "usage: trigger <tap2|tap3|tap3_double|tap4|three_up|three_down|three_left|three_right|four_up|four_down|four_left|four_right>".to_string(),
+            None => "usage: trigger <tap2|tap2_double|two_up|two_down|two_left|two_right|tap3|tap3_double|three_up|three_down|three_left|three_right|tap4|tap4_double|four_up|four_down|four_left|four_right>".to_string(),
         },
         "set" => match (rest.first().and_then(|key| GestureSlot::from_key(key)), rest.get(1).copied()) {
             (Some(slot), Some(action)) if actions::ACTIONS.iter().any(|a| a.id == action) => {
@@ -898,5 +997,63 @@ mod tests {
         let both = settings::Tuning { invert_vertical: true, invert_horizontal: true, ..settings::Tuning::default() };
         assert_eq!(invert_dir(Dir::Left, &both), Dir::Right);
         assert_eq!(invert_dir(Dir::Up, &both), Dir::Down);
+    }
+
+    #[test]
+    fn taps_pair_only_with_the_same_finger_count_inside_the_window() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut taps = TapTracker::default();
+        let Some(TapOutcome::Pending(two)) = taps.tap(2, ms(0), 360) else { panic!("a first two-finger tap waits") };
+        let Some(TapOutcome::Pending(three)) = taps.tap(3, ms(100), 360) else { panic!("a three-finger tap waits on its own") };
+        assert_eq!(taps.tap(2, ms(300), 360), Some(TapOutcome::Double), "a second two-finger tap inside the window is a double tap");
+        assert!(!taps.resolve(2, two), "the paired two-finger tap's timer does nothing");
+        assert!(taps.resolve(3, three), "the three-finger tap was not paired by the two-finger double tap");
+        assert!(!taps.resolve(3, three), "a single tap fires once");
+        let Some(TapOutcome::Pending(four)) = taps.tap(4, ms(500), 360) else { panic!("a four-finger tap waits") };
+        assert_eq!(taps.tap(4, ms(860), 360), Some(TapOutcome::Double), "exactly the window is still inside it");
+        let Some(TapOutcome::Pending(later)) = taps.tap(4, ms(900), 360) else { panic!("after a double tap the next tap is a fresh single one") };
+        assert!(later != four);
+        assert!(!taps.resolve(4, four), "the replaced four-finger tap's timer does nothing");
+        assert!(matches!(taps.tap(4, ms(1300), 360), Some(TapOutcome::Pending(_))), "past the window a second tap is a new single tap, not a double");
+        assert_eq!(taps.tap(5, ms(0), 360), None);
+        assert_eq!(taps.tap(1, ms(0), 360), None);
+    }
+
+    #[test]
+    fn every_finger_count_maps_to_its_tap_and_swipe_slots() {
+        assert_eq!(tap_slots(2), Some((GestureSlot::Tap2, GestureSlot::Tap2Double)));
+        assert_eq!(tap_slots(3), Some((GestureSlot::Tap3, GestureSlot::Tap3Double)));
+        assert_eq!(tap_slots(4), Some((GestureSlot::Tap4, GestureSlot::Tap4Double)));
+        assert_eq!(tap_slots(1), None);
+        assert_eq!(tap_slots(5), None);
+        let mut reached = Vec::new();
+        for fingers in [2u8, 3, 4] {
+            let (single, double) = tap_slots(fingers).unwrap();
+            assert_eq!(single.fingers(), fingers);
+            assert_eq!(double.fingers(), fingers);
+            reached.push(single);
+            reached.push(double);
+            for dir in [Dir::Up, Dir::Down, Dir::Left, Dir::Right] {
+                let slot = swipe_slot(fingers, dir).unwrap();
+                assert_eq!(slot.fingers(), fingers);
+                assert!(slot.key().ends_with(match dir {
+                    Dir::Up => "up",
+                    Dir::Down => "down",
+                    Dir::Left => "left",
+                    Dir::Right => "right",
+                }));
+                reached.push(slot);
+            }
+        }
+        assert_eq!(swipe_slot(1, Dir::Up), None);
+        assert_eq!(swipe_slot(5, Dir::Up), None);
+        for slot in GestureSlot::ALL {
+            assert!(reached.contains(&slot), "{slot:?} is reachable by a gesture");
+        }
+        let flipped = settings::Tuning { invert_vertical: true, invert_horizontal: true, ..settings::Tuning::default() };
+        assert_eq!(swipe_slot(2, invert_dir(Dir::Up, &flipped)), Some(GestureSlot::TwoDown));
+        assert_eq!(swipe_slot(2, invert_dir(Dir::Left, &flipped)), Some(GestureSlot::TwoRight));
+        assert_eq!(swipe_slot(3, invert_dir(Dir::Down, &flipped)), Some(GestureSlot::ThreeUp));
     }
 }

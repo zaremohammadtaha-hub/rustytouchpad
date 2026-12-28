@@ -74,6 +74,7 @@ enum SliderId {
 enum ToggleId {
     Enabled,
     Startup,
+    OneCapsule,
     ShowHud,
     InvertV,
     InvertH,
@@ -126,12 +127,12 @@ struct SliderDef {
 }
 
 const SLIDERS: [SliderDef; 6] = [
-    SliderDef { id: SliderId::Start, label: "Swipe start distance (four fingers)", min: 3.0, max: 15.0, step: 0.5, percent: false, ms: false },
+    SliderDef { id: SliderId::Start, label: "Swipe start distance (two and four fingers)", min: 3.0, max: 15.0, step: 0.5, percent: false, ms: false },
     SliderDef { id: SliderId::Step, label: "Step distance (between steps)", min: 0.5, max: 6.0, step: 0.1, percent: false, ms: false },
     SliderDef { id: SliderId::ThreeStart, label: "Three-finger swipe distance", min: 6.0, max: 24.0, step: 0.5, percent: false, ms: false },
     SliderDef { id: SliderId::StepPercent, label: "Level step (volume and brightness)", min: 1.0, max: 10.0, step: 1.0, percent: true, ms: false },
     SliderDef { id: SliderId::TapMs, label: "Longest tap time", min: 120.0, max: 500.0, step: 10.0, percent: false, ms: true },
-    SliderDef { id: SliderId::DoubleMs, label: "Double-tap window (three fingers)", min: 150.0, max: 700.0, step: 10.0, percent: false, ms: true },
+    SliderDef { id: SliderId::DoubleMs, label: "Double-tap window (two, three and four fingers)", min: 150.0, max: 700.0, step: 10.0, percent: false, ms: true },
 ];
 
 fn slider_get(id: SliderId, s: &Settings) -> f32 {
@@ -456,6 +457,10 @@ fn on_click(st: &mut LState, id: Id, lx: f32) {
                         crate::note!("launcher: start with Windows failed: {e}");
                     }
                 }
+                ToggleId::OneCapsule => {
+                    settings::update(|s| s.hud.one_capsule = !s.hud.one_capsule);
+                    crate::apply_settings();
+                }
                 ToggleId::ShowHud => {
                     settings::update(|s| s.hud.show = !s.hud.show);
                     crate::apply_settings();
@@ -662,10 +667,10 @@ fn render(st: &mut LState) {
 
     // ---- main header
     let (title, subtitle) = match tab {
-        Tab::Gestures => ("Gestures", "Choose what every touchpad gesture does. Changes apply at once."),
+        Tab::Gestures => ("Gestures", "Choose what every touchpad gesture does, for two, three and four fingers. Changes apply at once."),
         Tab::Tuning => ("Tuning", "How far the fingers travel, how long a tap may last, and how big a level step is."),
         Tab::Appearance => ("Appearance", "The HUD capsule's theme, material and place. The tray icon follows the accent."),
-        Tab::General => ("General", "Turn the gestures on, start with Windows, or reset everything."),
+        Tab::General => ("General", "Turn the gestures on, start with Windows, keep one brightness capsule, or reset everything."),
     };
     text(&g, &font, title, sx(MAIN_X), sy(24.0), 520.0, 30.0, 21.0, true, ui.text, Align::Left);
     text(&g, &font, subtitle, sx(MAIN_X), sy(58.0), 620.0, 18.0, 11.5, false, ui.secondary, Align::Left);
@@ -691,31 +696,41 @@ fn section_label(g: &Gfx, font: &str, ui: &Ui, label: &str, x: f32, y: f32) {
     text(g, font, label, x, y, 300.0, 16.0, 10.5, true, ui.secondary, Align::Left);
 }
 
+/// One gesture row on the Gestures page: compact enough for six gestures of two, three and four fingers each.
+const ROW_H: f32 = 36.0;
+const ROW_GAP: f32 = 5.0;
+
+/// The "Good to know" note beside the four-finger rows (wrapped at 42 characters).
+const GESTURE_NOTES: [&str; 5] = [
+    "Volume and brightness steps repeat while you keep swiping in the same direction.",
+    "Every other action fires once per swipe, on its first step.",
+    "Two quick taps of the same finger count run its double-tap action (three fingers: previous track).",
+    "Two-finger swipes are free for scrolling until you give them an action.",
+    "Set Windows' own 3- and 4-finger touchpad gestures to Nothing in Windows Settings so they don't run twice.",
+];
+
 #[allow(clippy::too_many_arguments)]
 fn gesture_row(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, slot: GestureSlot, x: f32, y: f32, w: f32, action: &str, hot: Option<Id>) {
     let hovered = hot == Some(Id::Gesture(slot));
-    g.fill_round(x, y, w, 46.0, 11.0, if hovered { ui.card_hover } else { ui.card });
-    g.stroke_round(x + 0.5, y + 0.5, w - 1.0, 45.0, 10.5, 1.0, if hovered { ui.accent.scale_a(0.55) } else { ui.border });
+    g.fill_round(x, y, w, ROW_H, 10.0, if hovered { ui.card_hover } else { ui.card });
+    g.stroke_round(x + 0.5, y + 0.5, w - 1.0, ROW_H - 1.0, 9.5, 1.0, if hovered { ui.accent.scale_a(0.55) } else { ui.border });
     // finger count badge
-    g.fill_round(x + 10.0, y + 11.0, 32.0, 24.0, 8.0, ui.accent.scale_a(0.17));
-    text(g, font, &slot.fingers().to_string(), x + 10.0, mid(y + 11.0, 24.0, 12.0), 32.0, 16.0, 12.0, true, ui.accent, Align::Center);
-    let ghost = match slot {
-        GestureSlot::Tap3Double => "Double tap".to_string(),
-        _ => slot.gesture_label().to_string(),
-    };
-    text(g, font, &ghost, x + 50.0, mid(y, 46.0, 13.0), 100.0, 20.0, 13.0, false, ui.text, Align::Left);
+    g.fill_round(x + 10.0, y + 7.0, 30.0, 22.0, 7.0, ui.accent.scale_a(0.17));
+    text(g, font, &slot.fingers().to_string(), x + 10.0, mid(y + 7.0, 22.0, 12.0), 30.0, 16.0, 12.0, true, ui.accent, Align::Center);
+    let ghost = slot.gesture_label();
+    text(g, font, ghost, x + 48.0, mid(y, ROW_H, 13.0), 105.0, 20.0, 13.0, false, ui.text, Align::Left);
     // dropdown pill
-    let dw = 166.0;
+    let dw = 160.0;
     let dx = x + w - 10.0 - dw;
-    let dy = y + 8.0;
-    g.fill_round(dx, dy, dw, 30.0, 9.0, ui.pill);
-    g.stroke_round(dx + 0.5, dy + 0.5, dw - 1.0, 29.0, 8.5, 1.0, if hovered { ui.accent.scale_a(0.65) } else { ui.border });
+    let dy = y + 4.0;
+    g.fill_round(dx, dy, dw, 28.0, 9.0, ui.pill);
+    g.stroke_round(dx + 0.5, dy + 0.5, dw - 1.0, 27.0, 8.5, 1.0, if hovered { ui.accent.scale_a(0.65) } else { ui.border });
     let picked = ellipsize(action_label(action), 21);
-    text(g, font, &picked, dx + 11.0, mid(dy, 30.0, 11.0), dw - 34.0, 18.0, 11.0, false, ui.text, Align::Left);
+    text(g, font, &picked, dx + 11.0, mid(dy, 28.0, 11.0), dw - 34.0, 18.0, 11.0, false, ui.text, Align::Left);
     let chx = dx + dw - 17.0;
-    let chy = dy + 13.0;
+    let chy = dy + 12.0;
     g.polyline(&[(chx - 4.0, chy), (chx, chy + 4.0), (chx + 4.0, chy)], 1.6, ui.secondary);
-    regions.push(Region { id: Id::Gesture(slot), x, y, w, h: 46.0 });
+    regions.push(Region { id: Id::Gesture(slot), x, y, w, h: ROW_H });
 }
 
 fn action_label(id: &str) -> &'static str {
@@ -725,40 +740,37 @@ fn action_label(id: &str) -> &'static str {
 fn draw_gestures_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, s: &Settings, hot: Option<Id>, _origin: [f32; 2]) {
     let (c1, c2, cw) = (PAD + MAIN_X, PAD + MAIN_X + 338.0 + 28.0, 338.0);
 
-    // column 1: two and three fingers
+    // column 1: two and three fingers (tap, double tap, then the four swipe directions each)
     let mut y = PAD + TOP;
     section_label(g, font, ui, "TWO FINGERS", c1, y);
     y += 22.0;
-    gesture_row(g, regions, ui, font, GestureSlot::Tap2, c1, y, cw, s.gestures.get(GestureSlot::Tap2), hot);
-    y += 46.0 + 18.0;
+    for slot in GestureSlot::for_fingers(2) {
+        gesture_row(g, regions, ui, font, *slot, c1, y, cw, s.gestures.get(*slot), hot);
+        y += ROW_H + ROW_GAP;
+    }
+    y += 12.0 - ROW_GAP;
     section_label(g, font, ui, "THREE FINGERS", c1, y);
     y += 22.0;
-    for slot in [GestureSlot::Tap3, GestureSlot::Tap3Double, GestureSlot::ThreeUp, GestureSlot::ThreeDown, GestureSlot::ThreeLeft, GestureSlot::ThreeRight] {
-        gesture_row(g, regions, ui, font, slot, c1, y, cw, s.gestures.get(slot), hot);
-        y += 46.0 + 8.0;
+    for slot in GestureSlot::for_fingers(3) {
+        gesture_row(g, regions, ui, font, *slot, c1, y, cw, s.gestures.get(*slot), hot);
+        y += ROW_H + ROW_GAP;
     }
 
     // column 2: four fingers and a note
     let mut y = PAD + TOP;
     section_label(g, font, ui, "FOUR FINGERS", c2, y);
     y += 22.0;
-    for slot in [GestureSlot::Tap4, GestureSlot::FourUp, GestureSlot::FourDown, GestureSlot::FourLeft, GestureSlot::FourRight] {
-        gesture_row(g, regions, ui, font, slot, c2, y, cw, s.gestures.get(slot), hot);
-        y += 46.0 + 8.0;
+    for slot in GestureSlot::for_fingers(4) {
+        gesture_row(g, regions, ui, font, *slot, c2, y, cw, s.gestures.get(*slot), hot);
+        y += ROW_H + ROW_GAP;
     }
-    y += 12.0;
+    y += 12.0 - ROW_GAP;
     let note_h = (PAD + BODY_H - 22.0 - y).max(90.0);
     g.fill_round(c2, y, cw, note_h, 12.0, ui.card);
     g.stroke_round(c2 + 0.5, y + 0.5, cw - 1.0, note_h - 1.0, 11.5, 1.0, ui.border);
     text(g, font, "Good to know", c2 + 16.0, y + 14.0, cw - 32.0, 18.0, 12.5, true, ui.text, Align::Left);
-    let notes = [
-        "Volume and brightness steps repeat while you keep swiping in the same direction.",
-        "Every other action fires once per swipe, on its first step.",
-        "Two quick three-finger taps run the double-tap action (previous track by default).",
-        "Set Windows' own 3- and 4-finger touchpad gestures to Nothing in Windows Settings so they don't run twice.",
-    ];
     let mut ty = y + 42.0;
-    for line in notes {
+    for line in GESTURE_NOTES {
         text(g, font, "•", c2 + 16.0, ty, 12.0, 16.0, 11.5, false, ui.accent, Align::Left);
         for (i, wrapped) in wrap_text(line, 42).iter().enumerate() {
             text(g, font, wrapped, c2 + 30.0, ty + i as f32 * 16.0, cw - 46.0, 16.0, 11.5, false, ui.secondary, Align::Left);
@@ -939,7 +951,15 @@ fn draw_general_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, s: 
     toggle_row(g, regions, ui, font, ToggleId::Enabled, "Gestures enabled", s.enabled, hot, mx, my + y, MAIN_W);
     y += 46.0 + 8.0;
     toggle_row(g, regions, ui, font, ToggleId::Startup, "Start with Windows", startup::is_enabled(), hot, mx, my + y, MAIN_W);
-    y += 46.0 + 14.0;
+    y += 46.0 + 8.0;
+    toggle_row(g, regions, ui, font, ToggleId::OneCapsule, "One capsule for brightness", s.hud.one_capsule, hot, mx, my + y, MAIN_W);
+    y += 46.0 + 4.0;
+    let one_capsule_note = "When RustyFiles is the shell and its HyperIsland is on, a change of the built-in panel's brightness is left to RustyFiles' own capsule, so two capsules never rise in the same spot. External monitors over DDC/CI always use this add-on's capsule.";
+    let note_lines = wrap_text(one_capsule_note, 100);
+    for (i, line) in note_lines.iter().enumerate() {
+        text(g, font, line, mx + 6.0, my + y + i as f32 * 16.0, MAIN_W - 12.0, 16.0, 11.5, false, ui.secondary, Align::Left);
+    }
+    y += note_lines.len() as f32 * 16.0 + 12.0;
 
     // reset buttons
     let bw = (MAIN_W - 12.0) / 2.0;
@@ -1019,5 +1039,20 @@ mod tests {
         assert_eq!(s2.tuning.step_percent, 3);
         slider_set(SliderId::DoubleMs, 400.0, &mut s2);
         assert_eq!(s2.tuning.double_tap_ms, 400);
+    }
+
+    #[test]
+    fn the_gestures_page_fits_all_eighteen_slots_and_the_note_inside_the_body() {
+        let top = PAD + TOP;
+        let group = 22.0 + 6.0 * (ROW_H + ROW_GAP) - ROW_GAP;
+        let col1_bottom = top + group + 12.0 + group;
+        let limit = PAD + BODY_H - 22.0;
+        assert!(col1_bottom <= limit, "two and three fingers fit in column 1: bottom {col1_bottom} > {limit}");
+        let note_y = top + group + 12.0;
+        let mut ty = 42.0;
+        for line in GESTURE_NOTES {
+            ty += wrap_text(line, 42).len() as f32 * 16.0 + 8.0;
+        }
+        assert!(note_y + ty - 8.0 <= limit, "the note fits under four fingers: bottom {} > {limit}", note_y + ty - 8.0);
     }
 }

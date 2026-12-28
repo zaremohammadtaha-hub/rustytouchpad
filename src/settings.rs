@@ -1,8 +1,9 @@
 //! The add-on's own settings, in `%APPDATA%\rustytouchpad\settings.json` (outside the add-on folder, which every update replaces).
 //!
 //! What the launcher edits lives here: which action every gesture runs, the tuning of the recognisers (distances, times, step
-//! size, inverted axes, unmute), and the HUD's theme, material, position and whether it is shown. The file is a readable JSON
-//! document; a file from an older version (only `enabled`) loads with defaults for everything new.
+//! size, inverted axes, unmute), and the HUD's theme, material, position, whether it is shown and whether a brightness change of
+//! the built-in panel is left to RustyFiles' own capsule. The file is a readable JSON document; a file from an older version
+//! (only `enabled`, or without the newest slots and switches) loads with defaults for everything new.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -13,13 +14,19 @@ use crate::look::HudSettings;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GestureSlot {
     Tap2,
+    Tap2Double,
+    TwoUp,
+    TwoDown,
+    TwoLeft,
+    TwoRight,
     Tap3,
     Tap3Double,
-    Tap4,
     ThreeUp,
     ThreeDown,
     ThreeLeft,
     ThreeRight,
+    Tap4,
+    Tap4Double,
     FourUp,
     FourDown,
     FourLeft,
@@ -27,20 +34,36 @@ pub enum GestureSlot {
 }
 
 impl GestureSlot {
-    pub const ALL: [GestureSlot; 12] = [
+    pub const ALL: [GestureSlot; 18] = [
         GestureSlot::Tap2,
+        GestureSlot::Tap2Double,
+        GestureSlot::TwoUp,
+        GestureSlot::TwoDown,
+        GestureSlot::TwoLeft,
+        GestureSlot::TwoRight,
         GestureSlot::Tap3,
         GestureSlot::Tap3Double,
-        GestureSlot::Tap4,
         GestureSlot::ThreeUp,
         GestureSlot::ThreeDown,
         GestureSlot::ThreeLeft,
         GestureSlot::ThreeRight,
+        GestureSlot::Tap4,
+        GestureSlot::Tap4Double,
         GestureSlot::FourUp,
         GestureSlot::FourDown,
         GestureSlot::FourLeft,
         GestureSlot::FourRight,
     ];
+
+    /// Every slot of one finger count, in the order the launcher lists them: tap, double tap, then the four swipe directions.
+    pub fn for_fingers(fingers: u8) -> &'static [GestureSlot] {
+        match fingers {
+            2 => &GestureSlot::ALL[0..6],
+            3 => &GestureSlot::ALL[6..12],
+            4 => &GestureSlot::ALL[12..18],
+            _ => &[],
+        }
+    }
 
     pub fn index(self) -> usize {
         GestureSlot::ALL.iter().position(|s| *s == self).unwrap_or(0)
@@ -50,13 +73,19 @@ impl GestureSlot {
     pub fn key(self) -> &'static str {
         match self {
             GestureSlot::Tap2 => "tap2",
+            GestureSlot::Tap2Double => "tap2_double",
+            GestureSlot::TwoUp => "two_up",
+            GestureSlot::TwoDown => "two_down",
+            GestureSlot::TwoLeft => "two_left",
+            GestureSlot::TwoRight => "two_right",
             GestureSlot::Tap3 => "tap3",
             GestureSlot::Tap3Double => "tap3_double",
-            GestureSlot::Tap4 => "tap4",
             GestureSlot::ThreeUp => "three_up",
             GestureSlot::ThreeDown => "three_down",
             GestureSlot::ThreeLeft => "three_left",
             GestureSlot::ThreeRight => "three_right",
+            GestureSlot::Tap4 => "tap4",
+            GestureSlot::Tap4Double => "tap4_double",
             GestureSlot::FourUp => "four_up",
             GestureSlot::FourDown => "four_down",
             GestureSlot::FourLeft => "four_left",
@@ -70,9 +99,9 @@ impl GestureSlot {
 
     pub fn fingers(self) -> u8 {
         match self {
-            GestureSlot::Tap2 => 2,
+            GestureSlot::Tap2 | GestureSlot::Tap2Double | GestureSlot::TwoUp | GestureSlot::TwoDown | GestureSlot::TwoLeft | GestureSlot::TwoRight => 2,
             GestureSlot::Tap3 | GestureSlot::Tap3Double | GestureSlot::ThreeUp | GestureSlot::ThreeDown | GestureSlot::ThreeLeft | GestureSlot::ThreeRight => 3,
-            GestureSlot::Tap4 | GestureSlot::FourUp | GestureSlot::FourDown | GestureSlot::FourLeft | GestureSlot::FourRight => 4,
+            GestureSlot::Tap4 | GestureSlot::Tap4Double | GestureSlot::FourUp | GestureSlot::FourDown | GestureSlot::FourLeft | GestureSlot::FourRight => 4,
         }
     }
 
@@ -80,11 +109,11 @@ impl GestureSlot {
     pub fn gesture_label(self) -> &'static str {
         match self {
             GestureSlot::Tap2 | GestureSlot::Tap3 | GestureSlot::Tap4 => "Tap",
-            GestureSlot::Tap3Double => "Double tap",
-            GestureSlot::ThreeUp | GestureSlot::FourUp => "Swipe up",
-            GestureSlot::ThreeDown | GestureSlot::FourDown => "Swipe down",
-            GestureSlot::ThreeLeft | GestureSlot::FourLeft => "Swipe left",
-            GestureSlot::ThreeRight | GestureSlot::FourRight => "Swipe right",
+            GestureSlot::Tap2Double | GestureSlot::Tap3Double | GestureSlot::Tap4Double => "Double tap",
+            GestureSlot::TwoUp | GestureSlot::ThreeUp | GestureSlot::FourUp => "Swipe up",
+            GestureSlot::TwoDown | GestureSlot::ThreeDown | GestureSlot::FourDown => "Swipe down",
+            GestureSlot::TwoLeft | GestureSlot::ThreeLeft | GestureSlot::FourLeft => "Swipe left",
+            GestureSlot::TwoRight | GestureSlot::ThreeRight | GestureSlot::FourRight => "Swipe right",
         }
     }
 }
@@ -92,12 +121,13 @@ impl GestureSlot {
 /// The action of every gesture slot (an action id from `actions::ACTIONS`, or "none").
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gestures {
-    actions: [String; 12],
+    actions: [String; 18],
 }
 
 impl Default for Gestures {
     fn default() -> Self {
         let mut g = Gestures { actions: std::array::from_fn(|_| "none".to_string()) };
+        // (the original gestures: the new two-finger swipes, two-finger double tap and four-finger double tap stay "none")
         g.set(GestureSlot::Tap2, "play_pause");
         g.set(GestureSlot::Tap3, "next_track");
         g.set(GestureSlot::Tap3Double, "prev_track");
@@ -129,7 +159,7 @@ impl Gestures {
 /// How the recognisers and the level steps feel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tuning {
-    /// Finger travel (mm) before a four-finger swipe fires its first step.
+    /// Finger travel (mm) before a two- or four-finger swipe fires its first step.
     pub swipe_start_mm: f32,
     /// Finger travel (mm) between the steps that follow (volume, brightness, or any repeated step action).
     pub step_mm: f32,
@@ -139,7 +169,7 @@ pub struct Tuning {
     pub step_percent: i32,
     /// Longest touch, in ms, that still counts as a tap.
     pub tap_ms: u32,
-    /// How close two three-finger taps must follow each other for the double-tap action, in ms.
+    /// How close two taps of the same finger count must follow each other for the double-tap action, in ms.
     pub double_tap_ms: u32,
     /// Swaps the up and down swipe actions for swipes that go to one.
     pub invert_vertical: bool,
@@ -256,6 +286,7 @@ pub fn parse(text: &str) -> Settings {
             material: if crate::look::HUD_MATERIALS.iter().any(|m| m.0 == material) { material } else { d.material },
             position: if crate::look::HUD_POSITIONS.iter().any(|p| p.0 == position) { position } else { d.position },
             show: as_bool(h.get("show"), d.show),
+            one_capsule: as_bool(h.get("one_capsule"), d.one_capsule),
         };
     }
     s
@@ -267,7 +298,7 @@ pub fn to_json(s: &Settings) -> String {
         gestures.insert(slot.key().to_string(), serde_json::Value::String(s.gestures.get(slot).to_string()));
     }
     let v = serde_json::json!({
-        "version": 2,
+        "version": 3,
         "enabled": s.enabled,
         "gestures": gestures,
         "tuning": {
@@ -286,6 +317,7 @@ pub fn to_json(s: &Settings) -> String {
             "material": s.hud.material,
             "position": s.hud.position,
             "show": s.hud.show,
+            "one_capsule": s.hud.one_capsule,
         },
     });
     format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string()))
@@ -346,6 +378,17 @@ mod tests {
         assert_eq!(s.gestures.get(GestureSlot::FourDown), "volume_down");
         assert_eq!(s.gestures.get(GestureSlot::FourLeft), "brightness_down");
         assert_eq!(s.gestures.get(GestureSlot::FourRight), "brightness_up");
+        // (the new slots stay out of the way until someone gives them an action)
+        for slot in [
+            GestureSlot::Tap2Double,
+            GestureSlot::TwoUp,
+            GestureSlot::TwoDown,
+            GestureSlot::TwoLeft,
+            GestureSlot::TwoRight,
+            GestureSlot::Tap4Double,
+        ] {
+            assert_eq!(s.gestures.get(slot), "none", "{slot:?} is none by default");
+        }
         assert_eq!(s.tuning.swipe_start_mm, 5.0);
         assert_eq!(s.tuning.step_mm, 1.5);
         assert_eq!(s.tuning.step_percent, 1);
@@ -353,9 +396,21 @@ mod tests {
         assert_eq!(s.tuning.double_tap_ms, 360);
         assert!(s.tuning.unmute_on_volume_up);
         assert_eq!(s.hud, HudSettings::default());
-        assert_eq!(GestureSlot::ALL.len(), 12);
+        assert!(s.hud.one_capsule);
+        assert_eq!(GestureSlot::ALL.len(), 18);
         assert!(GestureSlot::ALL.iter().enumerate().all(|(i, s)| s.index() == i));
         assert!(GestureSlot::ALL.iter().all(|s| GestureSlot::from_key(s.key()) == Some(*s)));
+        assert_eq!(GestureSlot::for_fingers(2).len(), 6);
+        assert_eq!(GestureSlot::for_fingers(3).len(), 6);
+        assert_eq!(GestureSlot::for_fingers(4).len(), 6);
+        assert!(GestureSlot::for_fingers(2).iter().all(|s| s.fingers() == 2));
+        assert!(GestureSlot::for_fingers(3).iter().all(|s| s.fingers() == 3));
+        assert!(GestureSlot::for_fingers(4).iter().all(|s| s.fingers() == 4));
+        let mut listed: Vec<GestureSlot> = [2u8, 3, 4].into_iter().flat_map(|f| GestureSlot::for_fingers(f).iter().copied()).collect();
+        listed.sort_by_key(|s| s.index());
+        let mut all = GestureSlot::ALL.to_vec();
+        all.sort_by_key(|s| s.index());
+        assert_eq!(listed, all, "every slot is listed under exactly one finger count");
     }
 
     #[test]
@@ -370,12 +425,31 @@ mod tests {
     }
 
     #[test]
+    fn a_version_2_file_from_before_the_new_slots_keeps_the_new_ones_at_none_and_one_capsule_on() {
+        let s = parse(r#"{"version":2,"gestures":{"tap2":"next_track","four_up":"none"},"hud":{"theme":"dark","show":true}}"#);
+        assert_eq!(s.gestures.get(GestureSlot::Tap2), "next_track");
+        assert_eq!(s.gestures.get(GestureSlot::FourUp), "none");
+        assert_eq!(s.gestures.get(GestureSlot::Tap2Double), "none");
+        assert_eq!(s.gestures.get(GestureSlot::TwoUp), "none");
+        assert_eq!(s.gestures.get(GestureSlot::Tap4Double), "none");
+        assert_eq!(s.gestures.get(GestureSlot::FourRight), "brightness_up", "the untouched old slots keep their defaults");
+        assert_eq!(s.hud.theme, "dark");
+        assert!(s.hud.one_capsule, "one capsule is on unless the file says otherwise");
+    }
+
+    #[test]
     fn every_setting_round_trips_through_the_file() {
         let mut s = Settings::default();
         s.enabled = false;
         s.gestures.set(GestureSlot::Tap4, "show_desktop");
         s.gestures.set(GestureSlot::ThreeLeft, "previous_tab");
         s.gestures.set(GestureSlot::FourRight, "next_track");
+        s.gestures.set(GestureSlot::Tap2Double, "volume_mute");
+        s.gestures.set(GestureSlot::TwoUp, "volume_up");
+        s.gestures.set(GestureSlot::TwoDown, "volume_down");
+        s.gestures.set(GestureSlot::TwoLeft, "brightness_down");
+        s.gestures.set(GestureSlot::TwoRight, "brightness_up");
+        s.gestures.set(GestureSlot::Tap4Double, "show_desktop");
         s.tuning.swipe_start_mm = 7.5;
         s.tuning.step_mm = 2.0;
         s.tuning.three_finger_mm = 15.0;
@@ -385,7 +459,7 @@ mod tests {
         s.tuning.invert_vertical = true;
         s.tuning.invert_horizontal = true;
         s.tuning.unmute_on_volume_up = false;
-        s.hud = HudSettings { theme: "dark".into(), material: "hyperglass".into(), position: "top_right".into(), show: false };
+        s.hud = HudSettings { theme: "dark".into(), material: "hyperglass".into(), position: "top_right".into(), show: false, one_capsule: false };
         let back = parse(&to_json(&s));
         assert_eq!(back, s);
     }
@@ -407,5 +481,7 @@ mod tests {
         assert_eq!(s.hud.material, "auto");
         assert_eq!(s.hud.position, "bottom");
         assert!(!s.hud.show);
+        assert!(s.hud.one_capsule);
+        assert!(!parse(r#"{"hud":{"one_capsule":false}}"#).hud.one_capsule);
     }
 }

@@ -1,14 +1,15 @@
 //! Precision touchpad gestures, read from raw HID reports (usage page 0x0D Digitizers, usage 0x05 TouchPad), so that the add-on
 //! hears them wherever the pointer is, not only over a RustyFiles window.
 //!
-//! * Three fingers swiped down: Show Desktop (toggles, as the corner button does).
-//! * Four fingers swiped up or down: the output volume, 5% a step (up is louder).
-//! * Four fingers swiped right or left: the display brightness, 5% a step (right is brighter).
+//! * Two, three and four fingers swiped up, down, left or right: reported with the finger count and direction; what each one
+//!   does is the user's choice (`settings.gestures`; two-finger swipes are `none` by default so two-finger scrolling is left
+//!   alone until someone gives them an action).
+//! * Two, three or four fingers tapped: reported as a tap (the action thread pairs quick taps of the same finger count into a
+//!   double tap).
 //!
-//! Only these gestures are recognised; everything else on the pad (two-finger scrolling, three-finger sideways, pinches) is left
-//! alone. A touchpad set to handle these gestures itself in Windows' settings would do both: the Settings card says to set Windows'
-//! touchpad gestures to "Nothing". The HID report decoding is adapted from Touch's gesture engine (SumirSeth/touch, MIT; see
-//! `THIRD_PARTY_NOTICES.md`).
+//! Everything else on the pad (scrolling, pinches, five fingers) is left alone. A touchpad set to handle these gestures itself
+//! in Windows' settings would do both: the Settings card says to set Windows' touchpad gestures to "Nothing". The HID report
+//! decoding is adapted from Touch's gesture engine (SumirSeth/touch, MIT; see `THIRD_PARTY_NOTICES.md`).
 //!
 //! The worker thread only decodes and recognises; the handler it calls (set by the add-on) must return at once. Stopping never joins a
 //! worker that is still running: a stop before the worker has even posted its message queue used to leave the window without a
@@ -62,7 +63,7 @@ pub enum Dir {
 /// The distances and times the recognisers use; changed live from the launcher (`settings::Tuning`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
-    /// Finger travel (mm) along the locked axis before a four-finger swipe fires its first step.
+    /// Finger travel (mm) along the locked axis before a two- or four-finger swipe fires its first step.
     pub four_start_mm: f64,
     /// Finger travel (mm) between the steps that follow while the fingers stay down.
     pub step_mm: f64,
@@ -103,8 +104,8 @@ fn config() -> Config {
 pub enum GestureEvent {
     /// Two, three or four fingers tapped the pad.
     Tap { fingers: u8 },
-    /// A three- or four-finger swipe: the first step locks the direction, the ones that follow repeat along the same axis
-    /// (`first` is true only for the first event of a swipe).
+    /// A two-, three- or four-finger swipe: the first step locks the direction, the ones that follow repeat along the same
+    /// axis (`first` is true only for the first event of a swipe).
     Swipe { fingers: u8, dir: Dir, first: bool },
 }
 
@@ -196,8 +197,8 @@ impl SwipeRecognizer {
             }
         }
 
-        // 2. Swipes: anything that is not exactly three or four fingers (or the pad's button) ends a swipe in progress.
-        if fingers == 0 || frame.button || !matches!(fingers, 3 | 4) {
+        // 2. Swipes: anything that is not exactly two, three or four fingers (or the pad's button) ends a swipe in progress.
+        if fingers == 0 || frame.button || !matches!(fingers, 2 | 3 | 4) {
             self.fingers = 0;
             self.anchor = None;
             self.axis = None;
@@ -217,6 +218,7 @@ impl SwipeRecognizer {
         let (dx, dy) = (center.0 - x, center.1 - y);
 
         // The first step locks the axis the hand travels along; every step afterwards follows that one axis from then on.
+        // (three fingers have their own start distance; two and four fingers share the fine one)
         if self.axis.is_none() {
             let start = if fingers == 3 { cfg.three_start_mm } else { cfg.four_start_mm };
             let (ax, ay) = (dx.abs(), dy.abs());
@@ -929,9 +931,40 @@ mod tests {
         // (a finger landing mid-gesture starts over with the new count)
         assert_eq!(r.on_frame(&frame(3, 46.0, 10.0), 100, &cfg), None);
         assert_eq!(r.on_frame(&frame(3, 46.0, 24.0), 120, &cfg), Some(swipe(3, Dir::Down, true)));
-        assert_eq!(r.on_frame(&frame(2, 46.0, 24.0), 140, &cfg), None);
+        assert_eq!(r.on_frame(&frame(2, 46.0, 24.0), 140, &cfg), None, "lifting a finger starts a new two-finger gesture from here");
+        assert_eq!(r.on_frame(&frame(2, 46.0, 36.0), 150, &cfg), Some(swipe(2, Dir::Down, true)));
         assert_eq!(r.on_frame(&frame(4, 10.0, 10.0), 200, &cfg), None);
         assert_eq!(r.on_frame(&frame(4, 22.0, 10.0), 220, &cfg), Some(swipe(4, Dir::Right, true)));
+    }
+
+    #[test]
+    fn two_finger_swipes_go_in_every_direction_from_the_shared_fine_start_distance() {
+        let mut r = SwipeRecognizer::default();
+        let cfg = c();
+        // up: 5 mm fires, then 1.5 mm steps
+        assert_eq!(r.on_frame(&frame(2, 10.0, 50.0), 0, &cfg), None);
+        assert_eq!(r.on_frame(&frame(2, 10.0, 46.0), 10, &cfg), None, "4 mm is not yet a two-finger swipe");
+        assert_eq!(r.on_frame(&frame(2, 10.0, 45.0), 20, &cfg), Some(swipe(2, Dir::Up, true)), "5 mm up fires the first step");
+        assert_eq!(r.on_frame(&frame(2, 10.0, 44.0), 30, &cfg), None, "1 mm more is no step");
+        assert_eq!(r.on_frame(&frame(2, 10.0, 43.5), 40, &cfg), Some(swipe(2, Dir::Up, false)), "1.5 mm after the first step");
+        assert_eq!(r.on_frame(&frame(0, 0.0, 0.0), 50, &cfg), None, "lifting after a swipe is no tap");
+        // down
+        assert_eq!(r.on_frame(&frame(2, 10.0, 10.0), 100, &cfg), None);
+        assert_eq!(r.on_frame(&frame(2, 10.0, 15.0), 110, &cfg), Some(swipe(2, Dir::Down, true)));
+        assert_eq!(r.on_frame(&frame(0, 0.0, 0.0), 120, &cfg), None);
+        // right and left
+        assert_eq!(r.on_frame(&frame(2, 10.0, 10.0), 200, &cfg), None);
+        assert_eq!(r.on_frame(&frame(2, 15.0, 10.0), 210, &cfg), Some(swipe(2, Dir::Right, true)));
+        assert_eq!(r.on_frame(&frame(2, 16.5, 10.0), 220, &cfg), Some(swipe(2, Dir::Right, false)));
+        assert_eq!(r.on_frame(&frame(0, 0.0, 0.0), 230, &cfg), None);
+        assert_eq!(r.on_frame(&frame(2, 30.0, 10.0), 300, &cfg), None);
+        assert_eq!(r.on_frame(&frame(2, 25.0, 10.0), 310, &cfg), Some(swipe(2, Dir::Left, true)));
+        // (the shared start distance tunes two-finger swipes as well as four-finger ones)
+        let far = Config { four_start_mm: 10.0, ..cfg };
+        let mut r = SwipeRecognizer::default();
+        assert_eq!(r.on_frame(&frame(2, 10.0, 10.0), 0, &far), None);
+        assert_eq!(r.on_frame(&frame(2, 10.0, 19.0), 10, &far), None, "9 mm is not yet a step with a 10 mm start");
+        assert_eq!(r.on_frame(&frame(2, 10.0, 20.0), 20, &far), Some(swipe(2, Dir::Down, true)));
     }
 
     #[test]
@@ -942,10 +975,11 @@ mod tests {
         assert_eq!(r.on_frame(&frame(2, 20.0, 20.0), 0, &cfg), None);
         assert_eq!(r.on_frame(&frame(2, 20.4, 20.2), 40, &cfg), None);
         assert_eq!(r.on_frame(&frame(0, 0.0, 0.0), 90, &cfg), Some(tap(2)), "a quick two-finger tap");
-        // scrolling: fingers travel further than the tap slop
+        // scrolling: fingers travel further than the tap slop (and 5 mm sideways is a two-finger swipe: a scroll, either way no tap)
         assert_eq!(r.on_frame(&frame(2, 20.0, 20.0), 200, &cfg), None);
-        assert_eq!(r.on_frame(&frame(2, 22.5, 20.0), 230, &cfg), None);
-        assert_eq!(r.on_frame(&frame(2, 26.0, 20.0), 260, &cfg), None);
+        assert_eq!(r.on_frame(&frame(2, 22.5, 20.0), 230, &cfg), None, "2.5 mm: still could be a tap");
+        assert_eq!(r.on_frame(&frame(2, 24.5, 20.0), 245, &cfg), None, "4.5 mm: still could be a tap");
+        assert_eq!(r.on_frame(&frame(2, 26.0, 20.0), 260, &cfg), Some(swipe(2, Dir::Right, true)), "6 mm sideways is a swipe, not a tap");
         assert_eq!(r.on_frame(&frame(0, 0.0, 0.0), 280, &cfg), None, "a two-finger scroll is not a tap");
         // held too long
         assert_eq!(r.on_frame(&frame(2, 20.0, 20.0), 400, &cfg), None);

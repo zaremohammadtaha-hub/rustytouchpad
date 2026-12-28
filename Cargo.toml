@@ -1,11 +1,11 @@
 [package]
 name = "rustytouchpad"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
-description = "Touchpad gestures for RustyFiles: three fingers down shows the desktop, four fingers change volume and brightness"
-repository = "https://github.com/your-name/rustytouchpad"
+description = "Touchpad gestures for RustyFiles: two-, three- and four-finger taps and swipes with a launcher, smooth volume and brightness, and a HUD capsule"
+repository = "https://github.com/zaremohammadtaha-hub/rustytouchpad"
 
 [dependencies]
 serde_json = "1"
