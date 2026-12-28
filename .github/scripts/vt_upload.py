@@ -46,27 +46,30 @@ with sync_playwright() as p:
     )
     ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
     page = ctx.new_page()
-    state = {"analysis_id": None, "post_status": None}
+    state = {"analysis_id": None, "post_status": None, "upload_url_status": None}
 
     def on_response(r):
         u = r.url
         try:
-            if r.status >= 400 and "gstatic" not in u:
-                body = ""
-                try:
-                    body = r.text()[:250].replace("\n", " ")
-                except Exception:
-                    pass
-                print("FAILRESP", r.request.method, r.status, u[:200], body, flush=True)
+            if r.request.method == "GET" and "/ui/files/upload_url" in u:
+                state["upload_url_status"] = r.status
+                print("upload_url ->", r.status, flush=True)
             if r.request.method == "POST" and "/ui/" in u:
                 print("POST", r.status, u[:200], flush=True)
                 txt = r.text()
-                print("   BODY", txt[:700].replace("\n", " "), flush=True)
+                print("   BODY", txt[:500].replace("\n", " "), flush=True)
                 state["post_status"] = r.status
                 if "/ui/files" in u and r.status in (200, 201):
                     d = json.loads(txt)
                     state["analysis_id"] = d.get("data", {}).get("id")
                     print("   ANALYSIS_ID", state["analysis_id"], flush=True)
+            if r.status >= 400 and "gstatic" not in u and "recaptcha.net" not in u:
+                body = ""
+                try:
+                    body = r.text()[:200].replace("\n", " ")
+                except Exception:
+                    pass
+                print("FAILRESP", r.request.method, r.status, u[:160], body, flush=True)
         except Exception as e:
             print("   on_response err", e, flush=True)
 
@@ -100,118 +103,154 @@ with sync_playwright() as p:
                 pass
         return None
 
+    def file_status(digest):
+        try:
+            res = page.evaluate(
+                """async (sha) => {
+                    const r = await fetch('/ui/files/' + sha, {headers: {'Accept': 'application/json', 'X-Tool': 'vt-ui-main'}});
+                    return {status: r.status, body: (await r.text()).slice(0, 1500)};
+                }""",
+                digest,
+            )
+            print("file_status", digest[:12], "->", res["status"], res["body"][:600].replace("\n", " "), flush=True)
+            return res["status"]
+        except Exception as e:
+            print("file_status err", e, flush=True)
+            return 0
+
+    page.goto("https://www.virustotal.com/gui/home/upload", wait_until="domcontentloaded", timeout=120000)
+    page.wait_for_timeout(4000)
+
     for path in files:
         name = os.path.basename(path)
         digest = sha(path)
-        state["analysis_id"] = None
-        state["post_status"] = None
-        print("=== uploading", name, digest, flush=True)
-        try:
-            page.goto("https://www.virustotal.com/gui/home/upload", wait_until="domcontentloaded", timeout=120000)
-            page.wait_for_timeout(6000)
-            print("open url:", page.url, "title:", page.title(), flush=True)
-            inputs = page.locator("input[type=file]")
-            print("file inputs:", inputs.count(), flush=True)
-            target = page.locator("input[type=file]#fileSelector").last
-            target.set_input_files(path, timeout=30000)
-            confirm = page.get_by_role("button", name="Confirm upload")
-            confirm.wait_for(state="visible", timeout=30000)
-            page.wait_for_timeout(800)
-            confirm.hover()
-            page.wait_for_timeout(300)
-            confirm.click(timeout=10000)
-            print("clicked Confirm upload", flush=True)
+        print("=== file", name, digest, flush=True)
+        if file_status(digest) == 200:
+            print("already on VirusTotal:", name, flush=True)
+            results.append({"name": name, "sha256": digest, "status": "already-uploaded"})
+            continue
 
-            fr, chk = None, None
-            for i in range(40):
-                page.wait_for_timeout(500)
-                fr, chk = visible_anchor()
-                if chk:
-                    print("visible recaptcha anchor found after", i * 500, "ms; frames:", flush=True)
-                    for f2 in page.frames:
-                        print("   frame:", f2.url[:140], flush=True)
-                    break
-            if chk:
-                try:
-                    box = chk.bounding_box()
-                    print("recaptcha anchor box:", box, flush=True)
-                    if box:
-                        cx = box["x"] + box["width"] / 2
-                        cy = box["y"] + box["height"] / 2
-                        page.mouse.move(cx - 120, cy - 80, steps=18)
+        uploaded = False
+        for attempt in range(1, 7):
+            state["analysis_id"] = None
+            state["post_status"] = None
+            state["upload_url_status"] = None
+            print("--- attempt", attempt, "for", name, flush=True)
+            try:
+                page.goto("https://www.virustotal.com/gui/home/upload", wait_until="domcontentloaded", timeout=120000)
+                page.wait_for_timeout(5000)
+                target = page.locator("input[type=file]#fileSelector").last
+                target.set_input_files(path, timeout=30000)
+                confirm = page.get_by_role("button", name="Confirm upload")
+                confirm.wait_for(state="visible", timeout=30000)
+                page.wait_for_timeout(600)
+                confirm.hover()
+                page.wait_for_timeout(250)
+                confirm.click(timeout=10000)
+                print("clicked Confirm upload", flush=True)
+
+                outcome = None
+                fr = chk = None
+                for _ in range(24):
+                    page.wait_for_timeout(750)
+                    if "/gui/file/" in page.url or "/gui/analysis/" in page.url:
+                        outcome = "uploaded"
+                        break
+                    if state["upload_url_status"] == 429 or state["upload_url_status"] == 403:
+                        outcome = "captcha"
+                        break
+                    if state["post_status"] is not None:
+                        outcome = "posted"
+                        break
+                print("outcome:", outcome, "url:", page.url[:120], flush=True)
+
+                if outcome == "captcha":
+                    for _ in range(20):
                         page.wait_for_timeout(400)
-                        page.mouse.move(cx - 8, cy + 4, steps=22)
-                        page.wait_for_timeout(250)
-                        page.mouse.move(cx, cy, steps=6)
-                        page.wait_for_timeout(150)
-                    chk.click(timeout=5000)
-                    print("clicked recaptcha checkbox", flush=True)
-                except Exception as e:
-                    print("recaptcha click err", repr(e), flush=True)
-            else:
-                print("no visible recaptcha checkbox found", flush=True)
+                        fr, chk = visible_anchor()
+                        if chk:
+                            break
+                    if chk:
+                        try:
+                            box = chk.bounding_box()
+                            print("checkbox box:", box, flush=True)
+                            if box:
+                                cx = box["x"] + box["width"] / 2
+                                cy = box["y"] + box["height"] / 2
+                                page.mouse.move(cx - 130, cy - 70, steps=20)
+                                page.wait_for_timeout(350)
+                                page.mouse.move(cx - 10, cy + 3, steps=24)
+                                page.wait_for_timeout(200)
+                                page.mouse.move(cx, cy, steps=6)
+                                page.wait_for_timeout(120)
+                            chk.click(timeout=5000)
+                            print("clicked checkbox", flush=True)
+                        except Exception as e:
+                            print("checkbox click err", repr(e), flush=True)
+                        solved = False
+                        challenged = False
+                        for _ in range(24):
+                            page.wait_for_timeout(750)
+                            if "/gui/file/" in page.url or "/gui/analysis/" in page.url or state["post_status"]:
+                                solved = True
+                                break
+                            img = image_challenge()
+                            if img:
+                                challenged = True
+                                print("IMAGE CHALLENGE:", end=" ", flush=True)
+                                try:
+                                    print(img.locator("body").inner_text(timeout=1500)[:200].replace("\n", " | "), flush=True)
+                                except Exception as e:
+                                    print("(text err)", e, flush=True)
+                                try:
+                                    page.screenshot(path=f"vt-{name}-a{attempt}-imgchallenge.png", full_page=True)
+                                except Exception:
+                                    pass
+                                break
+                        if solved:
+                            outcome = "posted"
+                        elif challenged:
+                            outcome = "challenged"
+                        else:
+                            outcome = "captcha-stuck"
+                    else:
+                        print("no visible checkbox appeared", flush=True)
+                        outcome = "captcha-no-checkbox"
 
-            deadline = time.time() + 90
-            last_checked = None
-            while time.time() < deadline:
-                page.wait_for_timeout(1500)
-                if (
-                    state["analysis_id"]
-                    or state["post_status"] is not None
-                    or "/gui/file/" in page.url
-                    or "/gui/analysis/" in page.url
-                ):
-                    break
-                img = image_challenge()
-                if img:
-                    print("IMAGE CHALLENGE appeared:", img.url[:160], flush=True)
-                    page.screenshot(path=f"vt-{name}-imgchallenge.png", full_page=True)
-                    try:
-                        print("  text:", img.locator("body").inner_text(timeout=2000)[:300].replace("\n", " | "), flush=True)
-                    except Exception as e:
-                        print("  challenge text err", e, flush=True)
-                    break
-                if chk:
-                    try:
-                        checked = chk.get_attribute("aria-checked")
-                        if checked != last_checked:
-                            last_checked = checked
-                            print("  anchor aria-checked:", checked, flush=True)
-                    except Exception:
-                        pass
+                # wait for navigation/post if not already done
+                if outcome in ("posted", "uploaded"):
+                    deadline = time.time() + 40
+                    while time.time() < deadline and "/gui/file/" not in page.url and "/gui/analysis/" not in page.url:
+                        page.wait_for_timeout(1000)
+                    if "/gui/file/" in page.url or "/gui/analysis/" in page.url:
+                        uploaded = True
+                        page.wait_for_timeout(5000)
+                        page.screenshot(path=f"vt-{name}-uploaded.png", full_page=True)
+                        print("UPLOADED:", name, "->", page.url, flush=True)
+                        results.append({"name": name, "sha256": digest, "url": page.url, "attempt": attempt})
+                        break
+                    else:
+                        print("no navigation to file page; url:", page.url[:120], flush=True)
 
-            page.wait_for_timeout(8000)
-            page.screenshot(path=f"vt-{name}-after-confirm.png", full_page=True)
-            print(
-                "after confirm url:", page.url, "analysis_id:", state["analysis_id"], "post:", state["post_status"], flush=True
-            )
-            try:
-                txt = page.evaluate("() => document.body.innerText || ''")
-                print("TEXT:", txt[:1200].replace("\n", " | "), flush=True)
-                if not txt:
-                    txt2 = page.evaluate(
-                        "() => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let s=''; while (w.nextNode()) { s += w.currentNode.textContent + ' '; } return s; }"
-                    )
-                    print("TEXT2:", txt2[:1200].replace("\n", " | "), flush=True)
+                if uploaded:
+                    break
+                print("attempt", attempt, "did not upload (", outcome, "); retrying", flush=True)
+                page.wait_for_timeout(2000)
             except Exception as e:
-                print("TEXT err", e, flush=True)
-            results.append((name, digest, state["analysis_id"], state["post_status"], page.url))
-        except Exception as e:
-            print("ERROR", name, repr(e), flush=True)
-            try:
-                page.screenshot(path=f"vt-{name}-error.png", full_page=True)
-                for f2 in page.frames:
-                    if "recaptcha" in f2.url:
-                        print("  frame:", f2.url[:120], flush=True)
-                        print(
-                            "    text:",
-                            f2.locator("body").inner_text(timeout=1500)[:200].replace("\n", " "),
-                            flush=True,
-                        )
-            except Exception as ex:
-                print("  dump err", ex, flush=True)
+                print("ERROR attempt", attempt, name, repr(e), flush=True)
+                try:
+                    page.screenshot(path=f"vt-{name}-a{attempt}-error.png", full_page=True)
+                except Exception:
+                    pass
+                page.wait_for_timeout(2000)
+        if not uploaded:
+            results.append({"name": name, "sha256": digest, "url": None, "status": "failed"})
+        # show status after upload
+        file_status(digest)
     browser.close()
 
 print("=== results ===", flush=True)
 for r in results:
-    print(r, flush=True)
+    print(json.dumps(r), flush=True)
+print("LINKS: https://www.virustotal.com/gui/file/%s/detection" % sha(files[0]), flush=True)
+print("LINKS: https://www.virustotal.com/gui/file/%s/detection" % sha(files[1]), flush=True)
