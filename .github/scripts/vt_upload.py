@@ -76,10 +76,28 @@ with sync_playwright() as p:
         lambda m: print("CONSOLE", m.type, m.text[:200], flush=True) if m.type == "error" else None,
     )
 
-    def find_frame(kind):
+    def visible_anchor():
         for fr in page.frames:
-            if "recaptcha" in fr.url and kind in fr.url:
-                return fr
+            if "recaptcha" not in fr.url:
+                continue
+            try:
+                chk = fr.locator("#recaptcha-anchor")
+                if chk.count() > 0 and chk.first.is_visible():
+                    return fr, chk.first
+            except Exception:
+                pass
+        return None, None
+
+    def image_challenge():
+        for fr in page.frames:
+            if "recaptcha" not in fr.url:
+                continue
+            try:
+                el = fr.locator("#rc-imageselect")
+                if el.count() > 0 and el.first.is_visible():
+                    return fr
+            except Exception:
+                pass
         return None
 
     for path in files:
@@ -104,16 +122,17 @@ with sync_playwright() as p:
             confirm.click(timeout=10000)
             print("clicked Confirm upload", flush=True)
 
-            fr = None
-            for _ in range(30):
+            fr, chk = None, None
+            for i in range(40):
                 page.wait_for_timeout(500)
-                fr = find_frame("/anchor")
-                if fr:
+                fr, chk = visible_anchor()
+                if chk:
+                    print("visible recaptcha anchor found after", i * 500, "ms; frames:", flush=True)
+                    for f2 in page.frames:
+                        print("   frame:", f2.url[:140], flush=True)
                     break
-            if fr:
+            if chk:
                 try:
-                    chk = fr.locator("#recaptcha-anchor")
-                    chk.wait_for(state="visible", timeout=10000)
                     box = chk.bounding_box()
                     print("recaptcha anchor box:", box, flush=True)
                     if box:
@@ -130,10 +149,10 @@ with sync_playwright() as p:
                 except Exception as e:
                     print("recaptcha click err", repr(e), flush=True)
             else:
-                print("no recaptcha anchor frame found", flush=True)
+                print("no visible recaptcha checkbox found", flush=True)
 
-            deadline = time.time() + 100
-            challenge_seen = False
+            deadline = time.time() + 90
+            last_checked = None
             while time.time() < deadline:
                 page.wait_for_timeout(1500)
                 if (
@@ -143,19 +162,21 @@ with sync_playwright() as p:
                     or "/gui/analysis/" in page.url
                 ):
                     break
-                bf = find_frame("/bframe")
-                if bf and not challenge_seen:
-                    challenge_seen = True
-                    print("challenge frame appeared:", bf.url[:160], flush=True)
-                    page.screenshot(path=f"vt-{name}-challenge.png", full_page=True)
+                img = image_challenge()
+                if img:
+                    print("IMAGE CHALLENGE appeared:", img.url[:160], flush=True)
+                    page.screenshot(path=f"vt-{name}-imgchallenge.png", full_page=True)
                     try:
-                        print("  challenge text:", bf.locator("body").inner_text(timeout=2000)[:300].replace("\n", " | "), flush=True)
+                        print("  text:", img.locator("body").inner_text(timeout=2000)[:300].replace("\n", " | "), flush=True)
                     except Exception as e:
                         print("  challenge text err", e, flush=True)
-                if fr and not challenge_seen:
+                    break
+                if chk:
                     try:
-                        checked = fr.locator("#recaptcha-anchor").get_attribute("aria-checked")
-                        print("  anchor aria-checked:", checked, flush=True)
+                        checked = chk.get_attribute("aria-checked")
+                        if checked != last_checked:
+                            last_checked = checked
+                            print("  anchor aria-checked:", checked, flush=True)
                     except Exception:
                         pass
 
