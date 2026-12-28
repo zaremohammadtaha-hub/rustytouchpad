@@ -27,9 +27,9 @@ jobs:
         run: |
           python -m pip install --quiet playwright
           python -m playwright install chromium
-      - name: Upload to VirusTotal in a real browser
+      - name: Scan the x64 release URL on VirusTotal
         run: |
-          python -u .github/scripts/vt_upload.py 2>&1 | tee vt-browser.log
+          python -u .github/scripts/vt_url.py 2>&1 | tee vt-url.log
       - name: Save debug files
         if: always()
         uses: actions/upload-artifact@v4
@@ -37,6 +37,5 @@ jobs:
           name: vt-debug
           path: |
             vt-*.png
-            vt-*.html
-            vt-browser.log
+            vt-*.log
           if-no-files-found: ignore
