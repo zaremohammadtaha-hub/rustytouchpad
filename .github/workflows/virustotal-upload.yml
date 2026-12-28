@@ -8,7 +8,10 @@ permissions:
 
 jobs:
   upload:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Download the 0.4.0 zips from the release and check their hashes
@@ -20,15 +23,13 @@ jobs:
           sha256sum dist/*.zip
           echo "27f667f3a70d6f07130a0b37d80ce03f9a7bd0b2b49464e9953bdd200d6ca219  dist/rustytouchpad-0.4.0-x64.zip" | sha256sum -c -
           echo "f8b16625691a1368162d32e913aaf881dea697d73b7e0bfaedea98328e350319  dist/rustytouchpad-0.4.0-arm64.zip" | sha256sum -c -
-      - name: Install Playwright and xvfb
+      - name: Install Playwright
         run: |
-          python3 -m pip install --quiet playwright
-          python3 -m playwright install --with-deps chromium
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb
+          python -m pip install --quiet playwright
+          python -m playwright install chromium
       - name: Upload to VirusTotal in a real browser
         run: |
-          xvfb-run -a -s "-screen 0 1366x900x24" python3 -u .github/scripts/vt_upload.py 2>&1 | tee vt-browser.log
+          python -u .github/scripts/vt_upload.py 2>&1 | tee vt-browser.log
       - name: Save debug files
         if: always()
         uses: actions/upload-artifact@v4
