@@ -261,13 +261,13 @@ zip's SHA-256 and size pinned in the entry, and a pull request to `gelenmedya/ru
   "files": {
     "x64": {
       "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.3.0/rustytouchpad-0.3.0-x64.zip",
-      "sha256": "<64 hex digits>",
-      "size": 0
+      "sha256": "195551ed8dbb2da8bdf71bce21127d2680cb8f2e53f1451a1fe9441d63645907",
+      "size": 354563
     },
     "arm64": {
       "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.3.0/rustytouchpad-0.3.0-arm64.zip",
-      "sha256": "<64 hex digits>",
-      "size": 0
+      "sha256": "b1017d60fdcf0aed0b0c46142967e4a8d58ad25d4d92dbec32b460a5b1cf7296",
+      "size": 335472
     }
   },
   "uninstall": "--uninstall",
