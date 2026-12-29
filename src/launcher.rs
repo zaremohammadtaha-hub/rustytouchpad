@@ -10,14 +10,15 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::core::{PCWSTR, w};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, RegisterClassW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, GWLP_USERDATA, HTCAPTION, HTCLIENT, WM_CLOSE, WM_NULL, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_POPUP,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL,
+    IMAGE_ICON, IsIconic, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, RegisterClassW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    GWLP_USERDATA, HTCAPTION, HTCLIENT, WM_CLOSE, WM_NULL, WM_SETICON, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_POPUP,
 };
 
 use crate::actions::ACTIONS;
@@ -257,6 +258,7 @@ pub fn open() -> bool {
             return false;
         }
     };
+    set_window_icons(hwnd, instance);
     let (_, dpi) = hud::cursor_monitor();
     let mut st = Box::new(LState { hwnd, tab: Tab::Gestures, hot: None, active_slider: None, dpi, canvas: None, regions: Vec::new(), win_pos: None, presenting: false, tracking: false });
     // The first frame holds the window's position and size (UpdateLayeredWindow places it on the monitor the pointer is on).
@@ -269,6 +271,22 @@ pub fn open() -> bool {
     bring_to_front(hwnd);
     render(unsafe { &mut *ptr });
     true
+}
+
+/// Gives the launcher the executable's embedded icon (big and small): the taskbar button, Alt+Tab and the taskbar's
+/// window preview use the window's icon, which otherwise falls back to the generic executable icon.
+fn set_window_icons(hwnd: HWND, instance: HMODULE) {
+    // (MAKEINTRESOURCEW(1): the single RT_GROUP_ICON in the .rsrc section that build.rs links in)
+    let resource = PCWSTR(1 as *const u16);
+    for (kind, cx_metric, cy_metric) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
+        let (cx, cy) = unsafe { (GetSystemMetrics(cx_metric), GetSystemMetrics(cy_metric)) };
+        // (LR_SHARED: the icon belongs to the module for the life of the process; the window does not own it)
+        if let Ok(image) = unsafe { LoadImageW(Some(instance.into()), resource, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR | LR_SHARED) } {
+            unsafe {
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(image.0 as isize)));
+            }
+        }
+    }
 }
 
 /// Shows the launcher and brings it in front of the window that had the foreground (a full-screen editor would hide a plain
@@ -620,12 +638,7 @@ fn render(st: &mut LState) {
     // ---- sidebar
     let sx = |v: f32| PAD + v;
     let sy = |v: f32| PAD + v;
-    g.fill_round_grad_v(sx(20.0), sy(20.0), 36.0, 36.0, 11.0, ui.accent.lighten(0.2), ui.accent.darken(0.12));
-    for (cx, cy, r) in [(28.5, 33.5, 2.2), (38.0, 32.5, 2.5), (47.5, 33.5, 2.2)] {
-        g.fill_circle(sx(cx), sy(cy), r, ui.accent_text);
-    }
-    g.line(sx(38.0), sy(39.5), sx(38.0), sy(47.0), 2.6, ui.accent_text);
-    g.polyline(&[(sx(34.0), sy(43.5)), (sx(38.0), sy(47.3)), (sx(42.0), sy(43.5))], 2.6, ui.accent_text);
+    crate::tray_icon::draw_mark(&g, sx(20.0), sy(20.0), 36.0, ui.accent);
     text(&g, &font, "RustyTouchpad", sx(66.0), sy(23.0), 132.0, 22.0, 15.0, true, ui.text, Align::Left);
     text(&g, &font, "Launcher", sx(66.0), sy(45.0), 120.0, 16.0, 11.0, false, ui.secondary, Align::Left);
 

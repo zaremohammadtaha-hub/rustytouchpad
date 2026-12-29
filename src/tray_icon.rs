@@ -1,5 +1,6 @@
-//! The tray icon, drawn from the current look: a rounded tile in the accent colour with three finger dots and a downward swipe
-//! chevron in the accent's text colour. Drawn at run time so it follows `look.json` like the HUD does.
+//! The RustyTouchpad mark drawn at run time with GDI+ for the tray icon and the launcher's sidebar: the accent's rounded
+//! tile with a dark glass touchpad slab, three finger dots and a downward swipe arrow in white. Drawn at run time so the
+//! tile follows `look.json`'s accent like the HUD does.
 
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -16,6 +17,32 @@ use crate::gfx::{Gfx, startup};
 use crate::look::{Col, Ink};
 
 const ICON: i32 = 32;
+
+/// Draws the mark in a `size` x `size` box at `(x, y)`: the accent-rounded tile, its inset dark touchpad slab, and the
+/// white glyph of three fingertip dots over a down arrow. Geometry follows `assets/rustytouchpad-256.png` (the plate is
+/// mapped onto the box); the glyph is a touch bolder than the 256 px artwork so it stays crisp at 28–36 px.
+pub fn draw_mark(g: &Gfx, x: f32, y: f32, size: f32, accent: Col) {
+    let k = size / 223.0;
+    let ux = |v: f32| x + (v - 16.5) * k;
+    let uy = |v: f32| y + (v - 16.5) * k;
+    let cx = x + size * 0.5;
+    let cy = y + size * 0.5;
+    let top = accent.lighten(0.24);
+    let bottom = accent.darken(0.20);
+    // (rounded plate with a light inner rim)
+    g.fill_round_grad_v(x, y, size, size, size * 0.22, top, bottom);
+    g.stroke_round(x + 0.6, y + 0.6, size - 1.2, size - 1.2, size * 0.215, 0.9, Col::WHITE.scale_a(0.20));
+    // (inset touchpad slab: dark translucent glass with its own top-lit rim)
+    g.fill_round(ux(52.0), uy(54.0), 152.0 * k, 148.0 * k, 34.0 * k, accent.darken(0.68).a(0.60));
+    g.stroke_round(ux(52.0), uy(54.0), 152.0 * k, 148.0 * k, 34.0 * k, 0.8, Col::WHITE.scale_a(0.22));
+    // (three fingers over a downward arrow, around the plate's centre)
+    let s = k * 1.08;
+    g.fill_circle(cx + (90.0 - 128.0) * s, cy + (103.0 - 128.0) * s, 12.5 * s, Col::WHITE);
+    g.fill_circle(cx, cy + (95.0 - 128.0) * s, 15.0 * s, Col::WHITE);
+    g.fill_circle(cx + (166.0 - 128.0) * s, cy + (103.0 - 128.0) * s, 12.5 * s, Col::WHITE);
+    g.line(cx, cy, cx, cy + (172.0 - 128.0) * s, 18.0 * s, Col::WHITE);
+    g.polyline(&[(cx + (100.0 - 128.0) * s, cy + (147.0 - 128.0) * s), (cx, cy + (175.5 - 128.0) * s), (cx + (156.0 - 128.0) * s, cy + (147.0 - 128.0) * s)], 18.0 * s, Col::WHITE);
+}
 
 /// Draws the 32 x 32 tray icon for `ink`. The caller owns the HICON (`DestroyIcon` when it is replaced or the add-on exits).
 pub fn make_icon(ink: &Ink) -> Option<HICON> {
@@ -65,17 +92,7 @@ pub fn make_icon(ink: &Ink) -> Option<HICON> {
     }
     {
         let g = Gfx::new(graphics, 1.0);
-        let top = ink.accent.mix(Col::WHITE, 0.22).a(1.0);
-        let bottom = ink.accent.darken(0.12).a(1.0);
-        g.fill_round_grad_v(2.0, 2.0, 28.0, 28.0, 8.5, top, bottom);
-        g.stroke_round(2.8, 2.8, 26.4, 26.4, 7.8, 1.0, Col::WHITE.scale_a(0.22));
-        let glyph = ink.accent_text;
-        // (three fingers over a downward arrow: three fingers swiped down)
-        g.fill_circle(11.0, 10.5, 2.1, glyph);
-        g.fill_circle(16.0, 9.9, 2.3, glyph);
-        g.fill_circle(21.0, 10.5, 2.1, glyph);
-        g.line(16.0, 15.2, 16.0, 22.6, 2.6, glyph);
-        g.polyline(&[(12.6, 19.6), (16.0, 23.0), (19.4, 19.6)], 2.6, glyph);
+        draw_mark(&g, 2.0, 2.0, 28.0, ink.accent);
     }
     unsafe {
         let _ = GdipFlush(graphics, FlushIntentionSync);
