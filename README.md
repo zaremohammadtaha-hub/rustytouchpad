@@ -33,12 +33,12 @@ pinches, five fingers and every other pad gesture are left alone. Set Windows' o
 
 RustyFiles add-ons are plain programs in their own folder. The package is one zip with `rustytouchpad.exe` at the top; it
 unpacks into `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\<version>\` with `installed.json`
-(`{"version":"0.4.0","exe":"rustytouchpad.exe"}`) beside it and a `current` junction that survives updates.
+(`{"version":"0.5.0","exe":"rustytouchpad.exe"}`) beside it and a `current` junction that survives updates.
 
 - **From RustyFiles:** once an entry is in the add-on list (see [Publishing](#publishing)), open **Settings › Add-ons**, press
   **Install** on RustyTouchpad, then **Open** (or leave it to start with Windows, below).
-- **By hand for your own PC:** unpack the zip into `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\0.4.0\`, write the
-  `installed.json` above, point a `current` junction at `0.4.0`, and start
+- **By hand for your own PC:** unpack the zip into `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\0.5.0\`, write the
+  `installed.json` above, point a `current` junction at `0.5.0`, and start
   `%LOCALAPPDATA%\rustyfiles-addons\rustytouchpad\current\rustytouchpad.exe`.
 - When RustyFiles starts an add-on it passes `--theme <system|light|dark|black> --lang <code>` and sets `RUSTYFILES_LOOK` to
   `look.json`. The add-on follows that file (see [Following look.json](#following-lookjson)). Started any other way (a shortcut,
@@ -56,6 +56,10 @@ on). **Left-click opens the launcher.** Right-click gives:
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at `rustyfiles-addons\rustytouchpad\current\rustytouchpad.exe`.
   It is off until you turn it on.
 - **Exit** — ends the add-on until it is started again.
+
+The program carries the RustyTouchpad icon (an emerald plate with a dark touchpad slab, three fingertip dots and a down
+arrow) embedded in the executable, so Explorer, the taskbar button and Alt+Tab show it; the tray icon and the launcher's
+sidebar draw the same mark in RustyFiles' accent colour.
 
 ## Launcher: customising the gestures
 
@@ -136,7 +140,7 @@ A second start asks the running copy for the launcher (`--launcher` / `--setting
 
 | Command | Effect |
 |---|---|
-| `ping`, `status` | `pong`; `enabled=1 startup=1 hud_theme=auto hud_material=auto hud_position=bottom version=0.4.0` |
+| `ping`, `status` | `pong`; `enabled=1 startup=1 hud_theme=auto hud_material=auto hud_position=bottom version=0.5.0` |
 | `launcher`, `settings` | Opens the launcher |
 | `activate` | Shows the current volume in the HUD |
 | `enable`, `disable`, `toggle` | Turns the gestures on or off (saved in the add-on's settings) |
@@ -259,7 +263,7 @@ zip's SHA-256 and size pinned in the entry, and a pull request to `gelenmedya/ru
 {
   "id": "rustytouchpad",
   "name": "RustyTouchpad",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "MIT",
   "by": "community",
   "author": "zaremohammadtaha-hub",
@@ -267,26 +271,26 @@ zip's SHA-256 and size pinned in the entry, and a pull request to `gelenmedya/ru
   "source": "https://github.com/zaremohammadtaha-hub/rustytouchpad",
   "files": {
     "x64": {
-      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.4.0/rustytouchpad-0.4.0-x64.zip",
-      "sha256": "27f667f3a70d6f07130a0b37d80ce03f9a7bd0b2b49464e9953bdd200d6ca219",
-      "size": 355268
+      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.5.0/rustytouchpad-0.5.0-x64.zip",
+      "sha256": "PENDING",
+      "size": 0
     },
     "arm64": {
-      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.4.0/rustytouchpad-0.4.0-arm64.zip",
-      "sha256": "f8b16625691a1368162d32e913aaf881dea697d73b7e0bfaedea98328e350319",
-      "size": 337095
+      "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.5.0/rustytouchpad-0.5.0-arm64.zip",
+      "sha256": "PENDING",
+      "size": 0
     }
   },
   "uninstall": "--uninstall",
-  "icon": "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/rustytouchpad-256.png",
+  "icon": "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.5.0/assets/rustytouchpad-256.png",
   "summary": "Touchpad gestures for rustyfiles: a launcher to customise every swipe and tap of two, three and four fingers, smooth volume and brightness, HUD themes and materials",
   "description": "Touchpad gestures read straight from the precision touchpad's raw HID reports, with a launcher where every slot is customisable — two-, three- and four-finger taps, double taps and swipes in all four directions (eighteen slots) — and each can run one of some forty actions: Show Desktop, last window, next window, minimise/maximise/close window, lock the PC, open rustyfiles, Explorer, Terminal, Settings or a screenshot, tab and navigation shortcuts, editing, media keys, and smooth volume/brightness steps. Tuning sliders set the swipe distances, the level step (1–10%), tap time and the double-tap window shared by two, three and four fingers, with inverted axes and unmute switches. The HUD capsule sits at the bottom centre (or top/corners) and can use rustyfiles' look.json live (theme, colours, accent, font, text size, material), the Windows theme, or Light/Dark/Black, with Auto, HyperGlass, Glass, Solid, Mica or Acrylic materials and a live preview. Volume and brightness show the same capsule; when rustyfiles is the shell and its HyperIsland is on, a built-in panel brightness step puts rustyfiles' own HyperIsland capsule away for the moment so only this capsule is seen. It sends nothing over the network and asks for no administrator rights.",
   "usage": "Install it, then Open it or click its tray icon to open the launcher. On the Gestures page pick an action for every tap, double tap and swipe of two, three and four fingers; on Tuning change the distances, the step size and the tap times; on Appearance choose the HUD's theme, material and position; on General turn on Start with Windows or reset the settings. Everything applies at once. Two-finger swipes, two-finger double tap and four-finger double tap do nothing until you give them an action, so two-finger scrolling keeps working. Set Windows' own 3- and 4-finger touchpad gestures to Nothing so they do not act on the same swipes. --uninstall removes the start-with-Windows entry and the add-on's own settings and log.",
   "screenshots": [
-    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-gestures.png",
-    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-tuning.png",
-    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-appearance.png",
-    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/hud-volume.png"
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.5.0/assets/launcher-gestures.png",
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.5.0/assets/launcher-tuning.png",
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.5.0/assets/launcher-appearance.png",
+    "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.5.0/assets/hud-volume.png"
   ]
 }
 ```
