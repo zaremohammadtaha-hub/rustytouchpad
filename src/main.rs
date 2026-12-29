@@ -28,6 +28,7 @@ mod brightness;
 mod canvas;
 mod gfx;
 mod hud;
+mod i18n;
 mod launcher;
 mod logger;
 mod look;
@@ -722,7 +723,7 @@ fn show_menu(hwnd: HWND) {
     let startup_on = startup::is_enabled();
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return };
     let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
-    let open_text = wide("Open RustyTouchpad…");
+    let open_text = wide(i18n::text(i18n::is_korean(&ink.lang), "Open RustyTouchpad…"));
     let enabled_text = wide(words.enabled);
     let startup_text = wide(words.start_with_windows);
     let exit_text = wide(words.exit);

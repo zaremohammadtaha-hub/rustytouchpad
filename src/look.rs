@@ -346,7 +346,13 @@ pub fn ink(look: &Look) -> Ink {
     };
     let lang = look.language.to_ascii_lowercase();
     // (Segoe UI has the Persian letters; the variable text face the look names is Latin only)
-    let font = if lang == "fa" { "Segoe UI".to_string() } else { look.font.clone() };
+    let font = if lang == "fa" {
+        "Segoe UI".to_string()
+    } else if crate::i18n::is_korean(&lang) && look.font == "Segoe UI Variable Text" {
+        "Malgun Gothic".to_string()
+    } else {
+        look.font.clone()
+    };
     Ink {
         dark,
         accent: look.accent.a(1.0),
@@ -450,6 +456,9 @@ pub struct Words {
 }
 
 pub fn words(lang: &str) -> Words {
+    if crate::i18n::is_korean(lang) {
+        return Words { enabled: "사용", start_with_windows: "Windows와 함께 시작", exit: "종료" };
+    }
     match lang {
         "fa" => Words { enabled: "فعال", start_with_windows: "اجرا با ویندوز", exit: "خروج" },
         "tr" => Words { enabled: "Etkin", start_with_windows: "Windows ile başlat", exit: "Çıkış" },
@@ -606,6 +615,17 @@ mod tests {
         assert_eq!(ink_for(&look, &auto()).text_scale, 1.25);
         look.text_percent = 10.0;
         assert_eq!(ink_for(&look, &auto()).text_scale, 0.85);
+    }
+
+    #[test]
+    fn korean_locale_uses_a_native_font_and_preserves_custom_font() {
+        let mut look = Look::parse(r#"{"language":"ko-KR"}"#).unwrap();
+        assert_eq!(ink(&look).font, "Malgun Gothic");
+        assert_eq!(words("KO_kr").enabled, "사용");
+        look.font = "Custom Font".to_string();
+        assert_eq!(ink(&look).font, "Custom Font");
+        assert_eq!(words("tr").exit, "Çıkış");
+        assert_eq!(words("de").exit, "Exit");
     }
 
     #[test]

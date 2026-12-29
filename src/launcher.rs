@@ -182,6 +182,7 @@ struct LState {
 
 /// The launcher's own colours, taken from the HUD's resolved look (so it matches the selected theme and accent).
 struct Ui {
+    ko: bool,
     dark: bool,
     bg: Col,
     sidebar: Col,
@@ -196,10 +197,17 @@ struct Ui {
     accent_text: Col,
 }
 
+impl Ui {
+    fn tr<'a>(&self, english: &'a str) -> &'a str {
+        crate::i18n::text(self.ko, english)
+    }
+}
+
 fn ui() -> Ui {
     let ink = crate::current_ink();
     if ink.dark {
         Ui {
+            ko: crate::i18n::is_korean(&ink.lang),
             dark: true,
             bg: Col::rgb8(0x16, 0x18, 0x17),
             sidebar: Col::rgb8(0x11, 0x13, 0x12),
@@ -215,6 +223,7 @@ fn ui() -> Ui {
         }
     } else {
         Ui {
+            ko: crate::i18n::is_korean(&ink.lang),
             dark: false,
             bg: Col::rgb8(0xEE, 0xF1, 0xED),
             sidebar: Col::rgb8(0xE2, 0xE7, 0xE1),
@@ -559,7 +568,7 @@ fn open_gesture_menu(st: &mut LState, slot: GestureSlot) {
             }
             prev_group = action.group;
         }
-        let wide: Vec<u16> = action.label.encode_utf16().chain(std::iter::once(0)).collect();
+        let wide: Vec<u16> = crate::i18n::text(crate::i18n::is_korean(&crate::current_ink().lang), action.label).encode_utf16().chain(std::iter::once(0)).collect();
         let flags = MF_STRING | if action.id == current { MF_CHECKED } else { MF_UNCHECKED };
         unsafe {
             let _ = AppendMenuW(menu, flags, 2000 + idx, PCWSTR(wide.as_ptr()));
@@ -640,9 +649,9 @@ fn render(st: &mut LState) {
     let sy = |v: f32| PAD + v;
     crate::tray_icon::draw_mark(&g, sx(20.0), sy(20.0), 36.0, ui.accent);
     text(&g, &font, "RustyTouchpad", sx(66.0), sy(23.0), 132.0, 22.0, 15.0, true, ui.text, Align::Left);
-    text(&g, &font, "Launcher", sx(66.0), sy(45.0), 120.0, 16.0, 11.0, false, ui.secondary, Align::Left);
+    text(&g, &font, ui.tr("Launcher"), sx(66.0), sy(45.0), 120.0, 16.0, 11.0, false, ui.secondary, Align::Left);
 
-    let nav = [(Tab::Gestures, "Gestures"), (Tab::Tuning, "Tuning"), (Tab::Appearance, "Appearance"), (Tab::General, "General")];
+    let nav = [(Tab::Gestures, ui.tr("Gestures")), (Tab::Tuning, ui.tr("Tuning")), (Tab::Appearance, ui.tr("Appearance")), (Tab::General, ui.tr("General"))];
     let mut ny = 104.0;
     for (tab_id, label) in nav {
         let active = tab == tab_id;
@@ -659,7 +668,7 @@ fn render(st: &mut LState) {
     }
     let on = s.enabled;
     g.fill_circle(sx(28.0), sy(BODY_H - 66.0), 4.0, if on { ui.accent } else { ui.secondary.scale_a(0.6) });
-    text(&g, &font, if on { "Gestures on" } else { "Gestures off" }, sx(40.0), sy(mid(BODY_H - 78.0, 24.0, 12.0)), 140.0, 18.0, 12.0, false, ui.text, Align::Left);
+    text(&g, &font, if on { ui.tr("Gestures on") } else { ui.tr("Gestures off") }, sx(40.0), sy(mid(BODY_H - 78.0, 24.0, 12.0)), 140.0, 18.0, 12.0, false, ui.text, Align::Left);
     text(&g, &font, &format!("v{}", env!("CARGO_PKG_VERSION")), sx(22.0), sy(BODY_H - 44.0), 140.0, 16.0, 10.5, false, ui.secondary, Align::Left);
 
     // close button (top right of the body)
@@ -675,10 +684,10 @@ fn render(st: &mut LState) {
 
     // ---- main header
     let (title, subtitle) = match tab {
-        Tab::Gestures => ("Gestures", "Choose what every touchpad gesture does, for two, three and four fingers. Changes apply at once."),
-        Tab::Tuning => ("Tuning", "How far the fingers travel, how long a tap may last, and how big a level step is."),
-        Tab::Appearance => ("Appearance", "The HUD capsule's theme, material and place. The tray icon follows the accent."),
-        Tab::General => ("General", "Turn the gestures on, start with Windows, or reset everything."),
+        Tab::Gestures => (ui.tr("Gestures"), ui.tr("Choose what every touchpad gesture does, for two, three and four fingers. Changes apply at once.")),
+        Tab::Tuning => (ui.tr("Tuning"), ui.tr("How far the fingers travel, how long a tap may last, and how big a level step is.")),
+        Tab::Appearance => (ui.tr("Appearance"), ui.tr("The HUD capsule's theme, material and place. The tray icon follows the accent.")),
+        Tab::General => (ui.tr("General"), ui.tr("Turn the gestures on, start with Windows, or reset everything.")),
     };
     text(&g, &font, title, sx(MAIN_X), sy(24.0), 520.0, 30.0, 21.0, true, ui.text, Align::Left);
     text(&g, &font, subtitle, sx(MAIN_X), sy(58.0), 620.0, 18.0, 11.5, false, ui.secondary, Align::Left);
@@ -725,7 +734,7 @@ fn gesture_row(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, slot: Ge
     // finger count badge
     g.fill_round(x + 10.0, y + 7.0, 30.0, 22.0, 7.0, ui.accent.scale_a(0.17));
     text(g, font, &slot.fingers().to_string(), x + 10.0, mid(y + 7.0, 22.0, 12.0), 30.0, 16.0, 12.0, true, ui.accent, Align::Center);
-    let ghost = slot.gesture_label();
+    let ghost = ui.tr(slot.gesture_label());
     text(g, font, ghost, x + 48.0, mid(y, ROW_H, 13.0), 105.0, 20.0, 13.0, false, ui.text, Align::Left);
     // dropdown pill
     let dw = 160.0;
@@ -733,7 +742,7 @@ fn gesture_row(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, slot: Ge
     let dy = y + 4.0;
     g.fill_round(dx, dy, dw, 28.0, 9.0, ui.pill);
     g.stroke_round(dx + 0.5, dy + 0.5, dw - 1.0, 27.0, 8.5, 1.0, if hovered { ui.accent.scale_a(0.65) } else { ui.border });
-    let picked = ellipsize(action_label(action), 21);
+    let picked = ellipsize(ui.tr(action_label(action)), 21);
     text(g, font, &picked, dx + 11.0, mid(dy, 28.0, 11.0), dw - 34.0, 18.0, 11.0, false, ui.text, Align::Left);
     let chx = dx + dw - 17.0;
     let chy = dy + 12.0;
@@ -750,14 +759,14 @@ fn draw_gestures_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, s:
 
     // column 1: two and three fingers (tap, double tap, then the four swipe directions each)
     let mut y = PAD + TOP;
-    section_label(g, font, ui, "TWO FINGERS", c1, y);
+    section_label(g, font, ui, ui.tr("TWO FINGERS"), c1, y);
     y += 22.0;
     for slot in GestureSlot::for_fingers(2) {
         gesture_row(g, regions, ui, font, *slot, c1, y, cw, s.gestures.get(*slot), hot);
         y += ROW_H + ROW_GAP;
     }
     y += 12.0 - ROW_GAP;
-    section_label(g, font, ui, "THREE FINGERS", c1, y);
+    section_label(g, font, ui, ui.tr("THREE FINGERS"), c1, y);
     y += 22.0;
     for slot in GestureSlot::for_fingers(3) {
         gesture_row(g, regions, ui, font, *slot, c1, y, cw, s.gestures.get(*slot), hot);
@@ -766,7 +775,7 @@ fn draw_gestures_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, s:
 
     // column 2: four fingers and a note
     let mut y = PAD + TOP;
-    section_label(g, font, ui, "FOUR FINGERS", c2, y);
+    section_label(g, font, ui, ui.tr("FOUR FINGERS"), c2, y);
     y += 22.0;
     for slot in GestureSlot::for_fingers(4) {
         gesture_row(g, regions, ui, font, *slot, c2, y, cw, s.gestures.get(*slot), hot);
@@ -776,14 +785,15 @@ fn draw_gestures_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, s:
     let note_h = (PAD + BODY_H - 22.0 - y).max(90.0);
     g.fill_round(c2, y, cw, note_h, 12.0, ui.card);
     g.stroke_round(c2 + 0.5, y + 0.5, cw - 1.0, note_h - 1.0, 11.5, 1.0, ui.border);
-    text(g, font, "Good to know", c2 + 16.0, y + 14.0, cw - 32.0, 18.0, 12.5, true, ui.text, Align::Left);
+    text(g, font, ui.tr("Good to know"), c2 + 16.0, y + 14.0, cw - 32.0, 18.0, 12.5, true, ui.text, Align::Left);
     let mut ty = y + 42.0;
     for line in GESTURE_NOTES {
+        let line = ui.tr(line);
         text(g, font, "•", c2 + 16.0, ty, 12.0, 16.0, 11.5, false, ui.accent, Align::Left);
-        for (i, wrapped) in wrap_text(line, 42).iter().enumerate() {
+        for (i, wrapped) in wrap_text(line, if ui.ko { 24 } else { 42 }).iter().enumerate() {
             text(g, font, wrapped, c2 + 30.0, ty + i as f32 * 16.0, cw - 46.0, 16.0, 11.5, false, ui.secondary, Align::Left);
         }
-        ty += wrap_text(line, 42).len() as f32 * 16.0 + 8.0;
+        ty += wrap_text(line, if ui.ko { 24 } else { 42 }).len() as f32 * 16.0 + 8.0;
     }
 }
 
@@ -814,7 +824,7 @@ fn draw_tuning_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, s: &
         let ry = my + y;
         g.fill_round(mx, ry, MAIN_W, 52.0, 11.0, ui.card);
         g.stroke_round(mx + 0.5, ry + 0.5, MAIN_W - 1.0, 51.0, 10.5, 1.0, ui.border);
-        text(g, font, def.label, mx + 16.0, ry + 9.0, 460.0, 18.0, 13.0, false, ui.text, Align::Left);
+        text(g, font, ui.tr(def.label), mx + 16.0, ry + 9.0, 460.0, 18.0, 13.0, false, ui.text, Align::Left);
         text(g, font, &fmt_value(&def, v), mx + MAIN_W - 156.0, ry + 9.0, 140.0, 18.0, 12.0, true, ui.accent, Align::Right);
         let tx = mx + 16.0;
         let tw = MAIN_W - 32.0;
@@ -831,9 +841,9 @@ fn draw_tuning_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, s: &
     }
     y += 4.0;
     let toggles = [
-        (ToggleId::InvertV, "Swap up / down swipe actions", s.tuning.invert_vertical),
-        (ToggleId::InvertH, "Swap left / right swipe actions", s.tuning.invert_horizontal),
-        (ToggleId::Unmute, "Unmute when the volume goes up", s.tuning.unmute_on_volume_up),
+        (ToggleId::InvertV, ui.tr("Swap up / down swipe actions"), s.tuning.invert_vertical),
+        (ToggleId::InvertH, ui.tr("Swap left / right swipe actions"), s.tuning.invert_horizontal),
+        (ToggleId::Unmute, ui.tr("Unmute when the volume goes up"), s.tuning.unmute_on_volume_up),
     ];
     for (id, label, on) in toggles {
         toggle_row(g, regions, ui, font, id, label, on, hot, mx, my + y, MAIN_W);
@@ -856,13 +866,14 @@ fn toggle_row(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, id: Toggl
 }
 
 fn chip_width(label: &str) -> f32 {
-    26.0 + label.chars().count() as f32 * 7.3
+    26.0 + label.chars().map(|c| if ('가'..='힣').contains(&c) { 12.0 } else { 7.3 }).sum::<f32>()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn chips_row(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, x: f32, y: f32, items: &[(&str, &str)], selected: &str, make_id: impl Fn(usize) -> Id, hot: Option<Id>) {
     let mut cx = x;
     for (i, (id, label)) in items.iter().enumerate() {
+        let label = ui.tr(label);
         let w = chip_width(label);
         let chip_id = make_id(i);
         let is_sel = *id == selected;
@@ -884,23 +895,23 @@ fn chips_row(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, x: f32, y:
 fn draw_appearance_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, ink: &Ink, font: &str, s: &Settings, hot: Option<Id>, mx: f32, my: f32) {
     let mut y = TOP;
     // theme
-    section_label(g, font, ui, "THEME", mx, my + y);
+    section_label(g, font, ui, ui.tr("THEME"), mx, my + y);
     y += 22.0;
     chips_row(g, regions, ui, font, mx, my + y, &HUD_THEMES.map(|(id, label, _)| (id, label)), &s.hud.theme, Id::ChipTheme, hot);
     y += 34.0 + 10.0;
     let theme_desc = HUD_THEMES.iter().find(|(id, _, _)| *id == s.hud.theme).map(|(_, _, d)| *d).unwrap_or("");
-    text(g, font, theme_desc, mx, my + y, MAIN_W, 18.0, 11.5, false, ui.secondary, Align::Left);
+    text(g, font, ui.tr(theme_desc), mx, my + y, MAIN_W, 18.0, 11.5, false, ui.secondary, Align::Left);
     y += 24.0;
 
     // material
-    section_label(g, font, ui, "MATERIAL", mx, my + y);
+    section_label(g, font, ui, ui.tr("MATERIAL"), mx, my + y);
     y += 22.0;
     chips_row(g, regions, ui, font, mx, my + y, &HUD_MATERIALS, &s.hud.material, Id::ChipMaterial, hot);
     y += 34.0 + 10.0;
     text(
         g,
         font,
-        "Auto uses the material of look.json. Glass materials let what is behind the capsule show through, with a brighter sheen and edge.",
+        ui.tr("Auto uses the material of look.json. Glass materials let what is behind the capsule show through, with a brighter sheen and edge."),
         mx,
         my + y,
         MAIN_W,
@@ -913,10 +924,10 @@ fn draw_appearance_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, ink: &Ink, f
     y += 24.0;
 
     // position + show the HUD
-    section_label(g, font, ui, "POSITION", mx, my + y);
+    section_label(g, font, ui, ui.tr("POSITION"), mx, my + y);
     let show_on = s.hud.show;
     let show_hot = hot == Some(Id::Toggle(ToggleId::ShowHud));
-    text(g, font, "Show the HUD capsule", mx + MAIN_W - 226.0, my + y - 3.0, 170.0, 18.0, 12.0, false, if show_hot { ui.text } else { ui.secondary }, Align::Right);
+    text(g, font, ui.tr("Show the HUD capsule"), mx + MAIN_W - 226.0, my + y - 3.0, 170.0, 18.0, 12.0, false, if show_hot { ui.text } else { ui.secondary }, Align::Right);
     let sx = mx + MAIN_W - 44.0;
     let sy = my + y - 6.0;
     g.fill_round(sx, sy, 44.0, 24.0, 12.0, if show_on { ui.accent } else { ui.track });
@@ -932,7 +943,7 @@ fn draw_appearance_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, ink: &Ink, f
     let card_h = (PAD + BODY_H - 22.0) - card_y;
     g.fill_round(mx, card_y, MAIN_W, card_h, 12.0, ui.card);
     g.stroke_round(mx + 0.5, card_y + 0.5, MAIN_W - 1.0, card_h - 1.0, 11.5, 1.0, ui.border);
-    section_label(g, font, ui, "PREVIEW", mx + 16.0, card_y + 11.0);
+    section_label(g, font, ui, ui.tr("PREVIEW"), mx + 16.0, card_y + 11.0);
     let ix = mx + 16.0;
     let iy = card_y + 30.0;
     let iw = MAIN_W - 32.0;
@@ -956,14 +967,14 @@ fn draw_appearance_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, ink: &Ink, f
 #[allow(clippy::too_many_arguments)]
 fn draw_general_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, s: &Settings, hot: Option<Id>, mx: f32, my: f32) {
     let mut y = TOP;
-    toggle_row(g, regions, ui, font, ToggleId::Enabled, "Gestures enabled", s.enabled, hot, mx, my + y, MAIN_W);
+    toggle_row(g, regions, ui, font, ToggleId::Enabled, ui.tr("Gestures enabled"), s.enabled, hot, mx, my + y, MAIN_W);
     y += 46.0 + 8.0;
-    toggle_row(g, regions, ui, font, ToggleId::Startup, "Start with Windows", startup::is_enabled(), hot, mx, my + y, MAIN_W);
+    toggle_row(g, regions, ui, font, ToggleId::Startup, ui.tr("Start with Windows"), startup::is_enabled(), hot, mx, my + y, MAIN_W);
     y += 46.0 + 14.0;
 
     // reset buttons
     let bw = (MAIN_W - 12.0) / 2.0;
-    for (i, (id, label)) in [(BtnId::ResetGestures, "Reset gestures to defaults"), (BtnId::ResetAll, "Reset all settings")].into_iter().enumerate() {
+    for (i, (id, label)) in [(BtnId::ResetGestures, ui.tr("Reset gestures to defaults")), (BtnId::ResetAll, ui.tr("Reset all settings"))].into_iter().enumerate() {
         let bx = mx + i as f32 * (bw + 12.0);
         let hovered = hot == Some(Id::Button(id));
         g.fill_round(bx, my + y, bw, 44.0, 11.0, if hovered { ui.card_hover } else { ui.card });
@@ -981,17 +992,17 @@ fn draw_general_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, s: 
     let mut ty = card_y + 16.0;
     text(g, font, &format!("RustyTouchpad {}", env!("CARGO_PKG_VERSION")), mx + 18.0, ty, MAIN_W - 36.0, 20.0, 14.0, true, ui.text, Align::Left);
     ty += 26.0;
-    text(g, font, "Touchpad gestures for RustyFiles — github.com/zaremohammadtaha-hub/rustytouchpad", mx + 18.0, ty, MAIN_W - 36.0, 18.0, 11.5, false, ui.accent, Align::Left);
+    text(g, font, ui.tr("Touchpad gestures for RustyFiles — github.com/zaremohammadtaha-hub/rustytouchpad"), mx + 18.0, ty, MAIN_W - 36.0, 18.0, 11.5, false, ui.accent, Align::Left);
     ty += 28.0;
     let lines = [
-        "Settings are saved in %APPDATA%\\rustytouchpad\\settings.json.",
-        "The add-on sends nothing over the network and asks for no administrator rights.",
-        "Uninstall (--uninstall) removes the start-with-Windows entry and these settings.",
+        ui.tr("Settings are saved in %APPDATA%\\rustytouchpad\\settings.json."),
+        ui.tr("The add-on sends nothing over the network and asks for no administrator rights."),
+        ui.tr("Uninstall (--uninstall) removes the start-with-Windows entry and these settings."),
         "",
-        "Windows' own three- and four-finger touchpad gestures should be set to Nothing in",
-        "Settings › Bluetooth & devices › Touchpad, otherwise both act on the same swipe.",
+        ui.tr("Windows' own three- and four-finger touchpad gestures should be set to Nothing in"),
+        ui.tr("Settings › Bluetooth & devices › Touchpad, otherwise both act on the same swipe."),
         "",
-        "Open this launcher again from the tray icon, or with:  rustytouchpad.exe --launcher",
+        ui.tr("Open this launcher again from the tray icon, or with:  rustytouchpad.exe --launcher"),
     ];
     for line in lines {
         text(g, font, line, mx + 18.0, ty, MAIN_W - 36.0, 18.0, 11.5, false, ui.secondary, Align::Left);
@@ -1002,6 +1013,44 @@ fn draw_general_tab(g: &Gfx, regions: &mut Vec<Region>, ui: &Ui, font: &str, s: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn korean_action_gesture_theme_and_slider_labels_are_complete() {
+        let translated = |label: &str| {
+            let ko = crate::i18n::text(true, label);
+            assert!(ko.chars().any(|c| ('가'..='힣').contains(&c)), "{label}");
+        };
+        for action in ACTIONS { translated(action.label); }
+        for fingers in 2..=4 {
+            for slot in GestureSlot::for_fingers(fingers) { translated(slot.gesture_label()); }
+        }
+        for slider in SLIDERS { translated(slider.label); }
+        for note in GESTURE_NOTES { translated(note); }
+        for (id, label, desc) in HUD_THEMES {
+            if !matches!(id, "auto" | "windows") { translated(label); }
+            translated(desc);
+        }
+        for (id, label) in HUD_MATERIALS {
+            if !matches!(id, "hyperglass" | "mica") { translated(label); }
+        }
+        for (_, label) in HUD_POSITIONS { translated(label); }
+        // Preserve existing untranslated product and material brands.
+        assert_eq!(crate::i18n::text(true, "HyperGlass"), "HyperGlass");
+        assert_eq!(crate::look::words("ko-KR").exit, "종료");
+        let note_y = PAD + TOP + 22.0 + 6.0 * (ROW_H + ROW_GAP) - ROW_GAP + 12.0;
+        let height = 42.0 + GESTURE_NOTES.iter().map(|line| {
+            wrap_text(crate::i18n::text(true, line), 24).len() as f32 * 16.0 + 8.0
+        }).sum::<f32>() - 8.0;
+        assert!(note_y + height <= PAD + BODY_H - 22.0);
+        for items in [
+            HUD_THEMES.map(|(id, label, _)| (id, label)).as_slice(),
+            HUD_MATERIALS.as_slice(),
+            HUD_POSITIONS.as_slice(),
+        ] {
+            let width: f32 = items.iter().map(|(_, label)| chip_width(crate::i18n::text(true, label)) + 8.0).sum();
+            assert!(width - 8.0 <= MAIN_W);
+        }
+    }
 
     #[test]
     fn a_long_label_is_shortened_with_an_ellipsis_and_short_ones_are_left_alone() {
