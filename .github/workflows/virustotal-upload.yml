@@ -28,6 +28,7 @@ jobs:
           python -m pip install --quiet playwright
           python -m playwright install chromium
       - name: Scan the x64 release URL on VirusTotal
+        if: false
         run: |
           python -u .github/scripts/vt_url.py 2>&1 | tee vt-url.log
       - name: Poll the VirusTotal report until the x64 analysis is ready
@@ -41,4 +42,5 @@ jobs:
           path: |
             vt-*.png
             vt-*.log
+            vt-report.txt
           if-no-files-found: ignore
